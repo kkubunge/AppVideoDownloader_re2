@@ -45,6 +45,7 @@ class TabManager(private val onDownloadRequested: (DetectedVideo) -> Unit) {
                     context = context,
                     restoredUrl = snapshot.url,
                     restoredTitle = snapshot.title,
+                    restoredHistory = snapshot.history,
                     onDownloadRequested = onDownloadRequested,
                     onStateChanged = ::persist,
                 )
@@ -61,7 +62,14 @@ class TabManager(private val onDownloadRequested: (DetectedVideo) -> Unit) {
     private fun persist() {
         App.tabs.save(
             TabStateStore.TabsState(
-                tabs = _tabs.map { TabStateStore.TabSnapshot(it.id, it.url, it.title) },
+                tabs = _tabs.map {
+                    TabStateStore.TabSnapshot(
+                        id = it.id,
+                        url = it.url,
+                        title = it.title,
+                        history = it.exportBackHistory(),
+                    )
+                },
                 activeTabId = activeTabId,
             )
         )
@@ -135,6 +143,6 @@ class TabManager(private val onDownloadRequested: (DetectedVideo) -> Unit) {
     }
 
     companion object {
-        const val MAX_TABS = 8
+        const val MAX_TABS = 20
     }
 }

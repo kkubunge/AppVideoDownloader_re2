@@ -16,7 +16,13 @@ import java.io.File
 class TabStateStore(context: Context) {
 
     @Serializable
-    data class TabSnapshot(val id: String, val url: String, val title: String)
+    data class TabSnapshot(
+        val id: String,
+        val url: String,
+        val title: String,
+        /** 앱 재시작 후에도 뒤로가기가 이어지도록 보관하는 이전 방문 주소 목록(오래된 순). */
+        val history: List<String> = emptyList(),
+    )
 
     @Serializable
     data class TabsState(

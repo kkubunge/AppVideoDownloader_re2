@@ -1,5 +1,6 @@
 package com.aiutil.videodownloader.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -81,6 +82,11 @@ fun AppRoot(viewModel: BrowserViewModel, tabManager: TabManager) {
     // 공유로 들어온 링크는 브라우저 탭에서 열려야 한다.
     LaunchedEffect(viewModel.pendingLoad) {
         if (viewModel.pendingLoad != null) selected = Tab.BROWSER.ordinal
+    }
+
+    // 보관함·다운로드 등 다른 메뉴에서 뒤로가기를 누르면 앱이 꺼지지 않고 브라우저 탭으로 돌아간다.
+    BackHandler(enabled = selected != Tab.BROWSER.ordinal) {
+        selected = Tab.BROWSER.ordinal
     }
 
     // 키보드가 올라오면 하단 탭 바를 치운다. 좁은 화면에서 입력란까지 가리는 것을 막는다.

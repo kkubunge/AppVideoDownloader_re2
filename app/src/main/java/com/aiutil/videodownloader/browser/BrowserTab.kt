@@ -35,6 +35,7 @@ class BrowserTab(
     context: Context,
     restoredUrl: String? = null,
     restoredTitle: String? = null,
+    restoredHistory: List<String> = emptyList(),
     private val onDownloadRequested: (DetectedVideo) -> Unit,
     private val onStateChanged: () -> Unit = {},
 ) {
@@ -61,6 +62,20 @@ class BrowserTab(
      */
     private var pendingUrl: String? = restoredUrl?.takeIf { it.isNotBlank() }
 
+    /**
+     * 앱 재시작 이전의 뒤로가기 스택(맨 뒤가 가장 최근 이전 페이지).
+     * WebView 자체 히스토리는 프로세스 종료 시 사라지므로, 이 스택을 보조로 들고 있다가
+     * WebView가 더 이상 뒤로 갈 수 없을 때 이전 페이지를 직접 불러온다.
+     */
+    private val restoredBackStack = ArrayDeque(
+        restoredHistory
+            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .takeLast(MAX_BACK_HISTORY)
+    )
+
+    /** 복원된 뒤로가기 스택으로 이동 중일 때, 로드 완료 후 WebView 히스토리를 정리하기 위한 표시. */
+    private var clearHistoryOnNextFinish = false
+
     /** 주소별로 마지막에 보던 세로 위치. 오래된 것부터 버린다. */
     private val scrollPositions = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>) =
@@ -76,7 +91,7 @@ class BrowserTab(
     private var restoringUntilMs: Long = 0L
     var isLoading by mutableStateOf(false)
         private set
-    var canGoBack by mutableStateOf(false)
+    var canGoBack by mutableStateOf(restoredBackStack.isNotEmpty())
         private set
     var progress by mutableIntStateOf(0)
         private set
@@ -95,12 +110,19 @@ class BrowserTab(
             onNavigate = { navigatedUrl, back ->
                 // about:blank은 '빈 탭'을 뜻한다. 주소로 보이면 시작 화면이 가려진다.
                 url = if (navigatedUrl == BLANK_PAGE) "" else navigatedUrl
-                canGoBack = back
+                canGoBack = (!clearHistoryOnNextFinish && back) || restoredBackStack.isNotEmpty()
                 onStateChanged()
             },
             onLoadingChanged = { loading ->
                 isLoading = loading
-                if (!loading) progress = 100
+                if (!loading) {
+                    progress = 100
+                    if (clearHistoryOnNextFinish) {
+                        clearHistoryOnNextFinish = false
+                        webView.clearHistory()
+                        canGoBack = webView.canGoBack() || restoredBackStack.isNotEmpty()
+                    }
+                }
             },
             onPageSettled = ::restoreScrollIfReturning,
         )
@@ -205,6 +227,7 @@ class BrowserTab(
 
     fun loadUrl(target: String) {
         clearPendingRestore()
+        clearHistoryOnNextFinish = false
         pendingUrl = null
         url = target
         webView.loadUrl(target)
@@ -215,8 +238,11 @@ class BrowserTab(
     fun goHome() {
         clearPendingRestore()
         pendingUrl = null
+        restoredBackStack.clear()
+        clearHistoryOnNextFinish = true
         url = ""
         title = ""
+        canGoBack = false
         detections.clear()
         webView.loadUrl(BLANK_PAGE)
         onStateChanged()
@@ -230,11 +256,49 @@ class BrowserTab(
     }
 
     fun goBack() {
-        if (!webView.canGoBack()) return
-        // 돌아간 페이지에서 보던 자리로 되돌리기 위한 표시.
+        if (!clearHistoryOnNextFinish && webView.canGoBack()) {
+            // 돌아간 페이지에서 보던 자리로 되돌리기 위한 표시.
+            returningBack = true
+            restoringUntilMs = System.currentTimeMillis() + 2_500L
+            webView.goBack()
+            return
+        }
+        val previous = restoredBackStack.removeLastOrNull() ?: return
         returningBack = true
         restoringUntilMs = System.currentTimeMillis() + 2_500L
-        webView.goBack()
+        clearHistoryOnNextFinish = true
+        url = previous
+        canGoBack = restoredBackStack.isNotEmpty()
+        webView.loadUrl(previous)
+        onStateChanged()
+    }
+
+    /**
+     * 현재 페이지 이전까지의 방문 기록을 저장용 리스트로 내보낸다.
+     * 복원된 스택과 현재 WebView의 뒤로가기 목록을 이어 붙여 앱을 껐다 켜도 그대로 이어진다.
+     */
+    fun exportBackHistory(): List<String> {
+        val merged = mutableListOf<String>()
+        fun append(candidate: String) {
+            if (!candidate.startsWith("http://", true) && !candidate.startsWith("https://", true)) return
+            if (merged.lastOrNull() != candidate) merged.add(candidate)
+        }
+        restoredBackStack.forEach(::append)
+        if (pendingUrl == null && !clearHistoryOnNextFinish) {
+            val list = runCatching { webView.copyBackForwardList() }.getOrNull()
+            if (list != null) {
+                val limit = list.currentIndex.coerceAtLeast(0)
+                for (i in 0 until limit) {
+                    val itemUrl = list.getItemAtIndex(i)?.url.orEmpty()
+                    append(itemUrl)
+                }
+            }
+        }
+        // 현재 보고 있는 주소와 똑같은 마지막 항목은 중복이므로 제거한다.
+        while (merged.isNotEmpty() && merged.last() == url) {
+            merged.removeAt(merged.lastIndex)
+        }
+        return merged.takeLast(MAX_BACK_HISTORY)
     }
 
     private fun clearPendingRestore() {
@@ -341,6 +405,9 @@ class BrowserTab(
 
         /** 기억해 둘 주소 수. 한 탭에서 오간 페이지를 넉넉히 덮는다. */
         const val MAX_SCROLL_MEMORY = 40
+
+        /** 앱을 껐다 켜도 이어갈 뒤로가기 방문 기록 최대 수. */
+        const val MAX_BACK_HISTORY = 30
 
         /**
          * 되돌리기를 시도할 시점들.
