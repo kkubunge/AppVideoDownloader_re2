@@ -262,6 +262,7 @@ class VideoJsBridge(
           }
 
           var reportedHashes = {};
+          var capturedPlaylists = [];
           function reportM3u8Once(txt, base, src, attempt) {
             if (!txt || txt.indexOf('#EXTM3U') < 0) return;
             var finalBase = base || document.baseURI;
@@ -280,6 +281,9 @@ class VideoJsBridge(
             var sig = txt.length + ':' + txt.slice(0, 120) + ':' + txt.slice(-80) + '@' + finalBase;
             if (reportedHashes[sig]) return;
             reportedHashes[sig] = 1;
+            // 새로 스캔 때 목록이 비워져도 다시 올릴 수 있도록, 이 페이지에서 잡은 본문을 보관한다.
+            capturedPlaylists.push({ txt: txt, base: finalBase, src: inferred ? (src + '+기준추정') : src });
+            if (capturedPlaylists.length > 6) capturedPlaylists.shift();
             bridge.onInlineM3u8(txt, finalBase, inferred ? (src + '+기준추정') : src);
           }
 
@@ -809,6 +813,13 @@ class VideoJsBridge(
             lastKey = '';
             reportedHashes = {};
             inspectedBlobVideos = false;
+            // 이미 잡았던 인라인 플레이리스트(Blob 등)는 페이지가 다시 만들지 않으므로 그대로 다시 올린다.
+            try {
+              for (var cp = 0; cp < capturedPlaylists.length; cp++) {
+                var c = capturedPlaylists[cp];
+                bridge.onInlineM3u8(c.txt, c.base, c.src + '+재스캔');
+              }
+            } catch (e) { }
             try {
               var docs = collectDocs();
               for (var d = 0; d < docs.length; d++) {
