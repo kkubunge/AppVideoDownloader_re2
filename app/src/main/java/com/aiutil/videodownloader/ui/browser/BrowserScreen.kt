@@ -248,6 +248,13 @@ fun BrowserScreen(
                 Clip.copy(context, DebugLog.dump(), label = "동작 기록")
                 viewModel.notify("진단 및 동작 기록을 복사했습니다")
             },
+            onCopyChunk = { index ->
+                val chunks = DebugLog.dumpChunks(3000)
+                val i = index.coerceIn(0, chunks.lastIndex)
+                Clip.copy(context, "(${i + 1}/${chunks.size})\n" + chunks[i], label = "동작 기록")
+                viewModel.notify("기록 ${i + 1}/${chunks.size} 조각을 복사했습니다")
+                chunks.size
+            },
             onClear = { DebugLog.clear() },
             onDismiss = { viewModel.sheet = null },
         )

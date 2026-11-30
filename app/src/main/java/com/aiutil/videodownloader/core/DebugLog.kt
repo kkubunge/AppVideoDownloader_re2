@@ -39,6 +39,30 @@ object DebugLog {
         }
     }
 
+    /**
+     * 글자 수 제한(붙여 넣기 한도)이 있는 곳에 나눠 보내기 위한 조각.
+     * 줄 단위로 끊어 각 조각이 [maxChars]자를 넘지 않게 하며, 긴 한 줄은 잘라서 나눈다.
+     */
+    fun dumpChunks(maxChars: Int = 3000): List<String> {
+        val lines = synchronized(buffer) { buffer.toList() }
+        if (lines.isEmpty()) return listOf("기록 없음")
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        for (raw in lines) {
+            var line = raw
+            while (line.length > maxChars) {
+                if (cur.isNotEmpty()) { out += cur.toString(); cur.clear() }
+                out += line.substring(0, maxChars)
+                line = line.substring(maxChars)
+            }
+            if (cur.length + line.length + 1 > maxChars) { out += cur.toString(); cur.clear() }
+            if (cur.isNotEmpty()) cur.append('\n')
+            cur.append(line)
+        }
+        if (cur.isNotEmpty()) out += cur.toString()
+        return out
+    }
+
     /** 통째로 복사해 공유하기 위한 형태. */
     fun dump(): String = synchronized(buffer) {
         if (buffer.isEmpty()) "기록 없음" else buffer.joinToString("\n")

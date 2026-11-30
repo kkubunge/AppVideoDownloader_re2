@@ -20,6 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -39,10 +43,14 @@ fun DebugLogSheet(
     diagnosing: Boolean,
     onDiagnose: () -> Unit,
     onCopy: () -> Unit,
+    /** index번째 조각을 복사하고 전체 조각 수를 돌려준다. */
+    onCopyChunk: (Int) -> Int,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var next by remember { mutableIntStateOf(0) }
+    var total by remember { mutableIntStateOf(1) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Row(
@@ -102,14 +110,23 @@ fun DebugLogSheet(
                     Text(if (diagnosing) "진단 중…" else "현재 사이트 진단")
                 }
                 Button(
-                    onClick = onCopy,
+                    onClick = {
+                        total = onCopyChunk(next)
+                        next = if (next + 1 >= total) 0 else next + 1
+                    },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("전체 복사")
+                    Text(if (total > 1) "분할 복사 ${next + 1}/$total" else "복사")
                 }
             }
+            OutlinedButton(
+                onClick = onCopy,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            ) {
+                Text("전체 한 번에 복사")
+            }
             Text(
-                text = "안 되는 사이트에서 '현재 사이트 진단' 후 '전체 복사'해 붙여 넣어 주시면 바로 원인을 분석할 수 있습니다.",
+                text = "붙여 넣기 글자 수 제한이 있으면 '분할 복사'를 눌러 1/N, 2/N… 순서대로 붙여 넣어 주세요. (조각당 3000자 이내)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
