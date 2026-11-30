@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,6 +40,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -269,6 +271,19 @@ fun BrowserScreen(
         )
 
         null -> Unit
+    }
+
+    viewModel.unsupportedSiteMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissUnsupportedSiteDialog,
+            title = { Text("다운로드할 수 없는 사이트") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissUnsupportedSiteDialog) {
+                    Text("확인")
+                }
+            },
+        )
     }
 
     viewModel.historyPrompt?.let { prompt ->

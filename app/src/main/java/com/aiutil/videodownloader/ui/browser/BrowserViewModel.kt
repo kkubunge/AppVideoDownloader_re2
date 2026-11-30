@@ -60,6 +60,10 @@ class BrowserViewModel : ViewModel() {
     var toast by mutableStateOf<String?>(null)
         private set
 
+    /** 다운로드가 제한된 보호 사이트에서 받기를 눌렀을 때 띄울 안내 팝업 메시지. */
+    var unsupportedSiteMessage by mutableStateOf<String?>(null)
+        private set
+
     /**
      * 아직 WebView에 전달되지 않은 이동 요청. 상태로 둔 이유는, 다른 탭을 보고 있을 때
      * 들어온 공유 링크가 구독자 부재로 사라지지 않게 하기 위해서다.
@@ -100,10 +104,29 @@ class BrowserViewModel : ViewModel() {
     // ----- 다운로드 -----
 
     /**
+     * 다운로드가 지원되지 않는 보호 사이트인지 확인한다.
+     * 해당 사이트이면 안내 팝업 상태를 설정하고 true를 반환한다.
+     */
+    fun checkUnsupportedSite(vararg urls: String?): Boolean {
+        val blocked = urls.filterNotNull().any { isUnsupportedSiteUrl(it) }
+        if (blocked) {
+            unsupportedSiteMessage =
+                "해당 사이트는 별도의 암호화 키 보호 방식을 사용하고 있어 다운로드할 수 없습니다."
+        }
+        return blocked
+    }
+
+    fun dismissUnsupportedSiteDialog() {
+        unsupportedSiteMessage = null
+    }
+
+    /**
      * 다운로드 요청의 입구. 과거 기록이 있으면 먼저 확인을 받는다 —
      * 네트워크를 타기 전에 묻기 때문에 기다릴 필요가 없다.
      */
     fun onDownloadRequested(video: DetectedVideo, alternatives: List<DetectedVideo> = emptyList()) {
+        if (checkUnsupportedSite(video.pageUrl, video.url)) return
+
         // 고른 주소가 자막으로 드러나면 같은 화면의 다른 후보로 넘어가야 한다.
         candidates = alternatives.distinctBy { it.url }
 
@@ -347,5 +370,18 @@ class BrowserViewModel : ViewModel() {
     private companion object {
         /** 자막을 피해 다른 주소를 시도해 보는 횟수. 너무 많으면 기다림만 길어진다. */
         const val MAX_RESOLVE_ATTEMPTS = 6
+
+        /** 별도 암호화 키 교환 보호 방식으로 다운로드가 불가능한 사이트 호스트 패턴. */
+        val UNSUPPORTED_HOST_KEYWORDS = listOf(
+            "yaskorea",
+            "jkyuilkgjh88788.com",
+        )
+
+        fun isUnsupportedSiteUrl(url: String): Boolean {
+            if (url.isBlank()) return false
+            val host = runCatching { java.net.URL(url).host.lowercase() }.getOrDefault("")
+            if (host.isBlank()) return false
+            return UNSUPPORTED_HOST_KEYWORDS.any { it in host }
+        }
     }
 }

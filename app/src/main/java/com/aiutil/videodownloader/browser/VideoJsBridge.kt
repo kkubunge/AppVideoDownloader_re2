@@ -364,18 +364,6 @@ class VideoJsBridge(
                 this.__vdlUrl = absolute(String(url || ''));
                 this.addEventListener('load', function () {
                   try {
-                    if (this.__vdlUrl.indexOf('/__k') >= 0 && keyDebugLogged < 8) {
-                      keyDebugLogged++;
-                      var rb = this.response;
-                      var info = '';
-                      if (rb && rb.byteLength !== undefined) info = rb.byteLength + 'B hex=' + hex48(rb);
-                      else info = String(this.responseText || '').slice(0, 120);
-                      bridge.onDebug('키요청(XHR) ' + this.status + ' ' + this.__vdlUrl.slice(-70) + ' · type=' + this.responseType + ' · ' + info);
-                    }
-                  } catch (e) { }
-                });
-                this.addEventListener('load', function () {
-                  try {
                     // 조각 요청을 브라우저가 어떻게 보냈는지(추가 헤더·자격증명·응답)를 3건만 기록한다.
                     if (segDebugLogged < 3 && looksLikeSegment(this.__vdlUrl)) {
                       segDebugLogged++;
@@ -412,31 +400,6 @@ class VideoJsBridge(
           } catch (e) { }
 
           // 4) fetch 가로채기 — 확장자에 상관없이 비-세그먼트 소형 응답에서 #EXTM3U 포착
-          var keyDebugLogged = 0;
-          function hex48(buf) {
-            var u8 = new Uint8Array(buf, 0, Math.min(48, buf.byteLength));
-            var hx = '';
-            for (var q = 0; q < u8.length; q++) hx += (u8[q] < 16 ? '0' : '') + u8[q].toString(16);
-            return hx;
-          }
-          // 페이지가 직접 암호 키를 만들어 쓰는지 확인하기 위해 WebCrypto 키 가져오기를 기록한다.
-          try {
-            if (window.crypto && crypto.subtle && crypto.subtle.importKey && !crypto.subtle.importKey.__vdlWrapped) {
-              var origImport = crypto.subtle.importKey.bind(crypto.subtle);
-              var wrappedImport = function (format, keyData, algo) {
-                try {
-                  if (keyDebugLogged < 8 && format === 'raw' && keyData) {
-                    keyDebugLogged++;
-                    var kb = keyData.buffer ? keyData.buffer.slice(keyData.byteOffset, keyData.byteOffset + keyData.byteLength) : keyData;
-                    bridge.onDebug('WebCrypto 키가져오기 ' + JSON.stringify(algo && (algo.name || algo)) + ' · ' + kb.byteLength + 'B hex=' + hex48(kb));
-                  }
-                } catch (e) { }
-                return origImport.apply(null, arguments);
-              };
-              wrappedImport.__vdlWrapped = true;
-              crypto.subtle.importKey = wrappedImport;
-            }
-          } catch (e) { }
           try {
             if (window.fetch) {
               var origFetch = window.fetch;
@@ -445,28 +408,7 @@ class VideoJsBridge(
                 try {
                   reqUrl = typeof input === 'string' ? absolute(input) : (input && input.url ? input.url : '');
                 } catch (e) { }
-                var reqBodyHead = '';
-                try {
-                  var b0 = init && init.body;
-                  if (typeof b0 === 'string') reqBodyHead = b0.slice(0, 120);
-                  else if (b0) reqBodyHead = '[' + Object.prototype.toString.call(b0) + ']';
-                } catch (e) { }
-                var reqMethod = (init && init.method) || 'GET';
                 return origFetch.apply(this, arguments).then(function (resp) {
-                  try {
-                    if (reqUrl.indexOf('/__k') >= 0 && keyDebugLogged < 8) {
-                      keyDebugLogged++;
-                      resp.clone().arrayBuffer().then(function (kab) {
-                        var u8 = new Uint8Array(kab, 0, Math.min(48, kab.byteLength));
-                        var hx = '';
-                        for (var q = 0; q < u8.length; q++) hx += (u8[q] < 16 ? '0' : '') + u8[q].toString(16);
-                        var asText = '';
-                        try { asText = decodeUtf8(new Uint8Array(kab, 0, Math.min(120, kab.byteLength))); } catch (e2) { }
-                        bridge.onDebug('키요청(fetch) ' + reqMethod + ' ' + reqUrl.slice(-70) + ' · 요청본문=' + reqBodyHead +
-                          ' · 응답' + resp.status + ' ' + kab.byteLength + 'B hex=' + hx + ' 텍스트=' + asText.replace(/[^\x20-\x7e]/g, '.'));
-                      }).catch(function () { });
-                    }
-                  } catch (e) { }
                   try {
                     var finalUrl = (resp && resp.url) ? resp.url : reqUrl;
                     if (!looksLikeSegment(finalUrl)) {

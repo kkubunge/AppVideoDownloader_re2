@@ -122,12 +122,14 @@ fun AppRoot(viewModel: BrowserViewModel, tabManager: TabManager) {
                         NavigationBarItem(
                             selected = false,
                             onClick = {
-                                // 화면에 보이는 것이 있으면 바로 받고, 없으면 목록을 연다.
-                                val primary = onScreen.firstOrNull()
-                                if (primary != null) {
-                                    viewModel.onDownloadRequested(primary, onScreen + detected)
-                                } else {
-                                    viewModel.sheet = BrowserViewModel.Sheet.DETECTED
+                                if (!viewModel.checkUnsupportedSite(activeTab?.url)) {
+                                    // 화면에 보이는 것이 있으면 바로 받고, 없으면 목록을 연다.
+                                    val primary = onScreen.firstOrNull()
+                                    if (primary != null) {
+                                        viewModel.onDownloadRequested(primary, onScreen + detected)
+                                    } else {
+                                        viewModel.sheet = BrowserViewModel.Sheet.DETECTED
+                                    }
                                 }
                             },
                             label = { Text("받기") },
