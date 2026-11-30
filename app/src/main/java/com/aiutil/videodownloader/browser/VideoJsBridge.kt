@@ -109,7 +109,8 @@ class VideoJsBridge(
             val hdrs = headers()
             DebugLog.log("감지", "인라인 HLS 포착($sourceHint) · ${registeredUrl.take(100)}")
             val firstLine = m3u8Text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-            DebugLog.log("감지", "인라인 기준주소=${baseUrl.take(110)} · 첫조각줄=${firstLine?.take(110)}")
+            val keyLine = m3u8Text.lineSequence().firstOrNull { it.startsWith("#EXT-X-KEY") }
+            DebugLog.log("감지", "인라인 기준주소=${baseUrl.take(110)} · 첫조각줄=${firstLine?.take(110)} · 키줄=${keyLine?.take(160)}")
             VideoSniffer.offerConfirmedHls(
                 store = detections,
                 url = registeredUrl,

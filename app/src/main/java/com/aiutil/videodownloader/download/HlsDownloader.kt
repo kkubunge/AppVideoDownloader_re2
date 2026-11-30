@@ -454,8 +454,45 @@ object HlsDownloader {
         val raw = fetchBytes(segment.url, headers)
         val key = segment.key ?: return raw
         val keyBytes = keyCache[key.keyUrl]
-            ?: fetchKeyBytes(key.keyUrl, headers).also { keyCache[key.keyUrl] = it }
+            ?: fetchKeyWithFallback(key.keyUrl, segment.url, headers).also { keyCache[key.keyUrl] = it }
         return decryptAes128(raw, keyBytes, key.ivHex, segment.sequence)
+    }
+
+    /**
+     * 키 주소가 상대경로로 적혀 있으면 페이지 주소 기준으로 잘못 풀려 404가 난다.
+     * 조각이 실제로 있는 서버 기준으로도 풀어 보며 되는 주소를 찾는다.
+     */
+    private suspend fun fetchKeyWithFallback(
+        keyUrl: String,
+        segmentUrl: String,
+        headers: Map<String, String>,
+    ): ByteArray {
+        try {
+            return fetchKeyBytes(keyUrl, headers)
+        } catch (first: IOException) {
+            if (keyUrl.startsWith("data:", true)) throw first
+            val candidates = linkedSetOf<String>()
+            runCatching {
+                val k = java.net.URL(keyUrl)
+                val s = java.net.URL(segmentUrl)
+                val pathQuery = k.file // 경로 + 쿼리
+                val segDir = segmentUrl.substringBefore('?').substringBeforeLast('/') + "/"
+                candidates += "${s.protocol}://${s.authority}$pathQuery"
+                candidates += segDir + pathQuery.substringBefore('?').substringAfterLast('/') +
+                    (k.query?.let { "?$it" } ?: "")
+            }
+            candidates.remove(keyUrl)
+            for (c in candidates) {
+                try {
+                    val bytes = fetchKeyBytes(c, headers)
+                    DebugLog.log("HLS", "키 주소 대체 성공 · ${c.take(120)}")
+                    return bytes
+                } catch (_: IOException) {
+                }
+            }
+            DebugLog.log("HLS", "키 받기 실패 · 원래=${keyUrl.take(120)} · 시도=${candidates.joinToString(" | ") { it.take(100) }}")
+            throw IOException("암호화 키를 받지 못했다 (${first.message})")
+        }
     }
 
     /** AES-128 키를 가져온다. `data:...;base64,...` 인라인 키와 `text/plain` 16바이트 키도 지원한다. */
