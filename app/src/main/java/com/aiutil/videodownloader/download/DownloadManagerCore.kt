@@ -394,6 +394,7 @@ class DownloadManagerCore(
             fileName = fileName,
         )
         finished?.let { Notifications.showCompleted(appContext, it) }
+        PreTranslateTrigger.enqueue(appContext, saved.uri, saved.displayPath, fileName)
     }
 
     /**

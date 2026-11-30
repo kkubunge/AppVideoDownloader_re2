@@ -14,6 +14,15 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- Android 11+ 패키지 가시성: 꺼벙이플레이어의 사전 번역 서비스를 조회·호출하기 위해 등록한다. -->
+    <queries>
+        <package android:name="com.aiutil.videoplayer.debug" />
+        <package android:name="com.aiutil.videoplayer" />
+        <intent>
+            <action android:name="com.aiutil.videoplayer.action.PRE_TRANSLATE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="true"
