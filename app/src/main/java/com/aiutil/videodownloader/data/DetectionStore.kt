@@ -167,7 +167,7 @@ class DetectionStore {
         }
 
         // 확실한 짝(주소 → 미디어 번호 → 시점) 순으로, 같은 등급 안에서는 최근 것부터.
-        _onScreenVideos.value = matched
+        val sorted = matched
             .sortedWith(compareBy<Pair<DetectedVideo, Match>> { it.second.rank }
                 .thenByDescending { it.first.detectedAt })
             .map { (video, match) ->
@@ -175,6 +175,16 @@ class DetectionStore {
                 // 어느 글의 것인지 가리지 못했다면 건드리지 않는다.
                 if (match.link.isNullOrBlank()) video else video.copy(pageUrl = match.link)
             }
+
+        // 화면에 보이는 영상이 단 1개인 상세 페이지에서 blob: 스트림의 요청 시각이 어긋나
+        // 짝을 못 찾은 경우에도 현재 페이지의 후보를 바로 쓸 수 있게 연결한다.
+        _onScreenVideos.value = if (sorted.isEmpty() && onScreenCount == 1 && _videos.value.isNotEmpty()) {
+            _videos.value.sortedWith(
+                compareBy<DetectedVideo> { hlsPenalty(it) }.thenByDescending { it.detectedAt }
+            )
+        } else {
+            sorted
+        }
     }
 
     private class Match(val rank: Int, val link: String?)

@@ -2,7 +2,9 @@ package com.aiutil.videodownloader.browser
 
 import android.util.Log
 import android.webkit.JavascriptInterface
+import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.data.DetectionStore
+import com.aiutil.videodownloader.download.InlinePlaylistRegistry
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,8 +12,9 @@ import org.json.JSONObject
 /**
  * 페이지 안에서 돌아가는 스캐너가 보내는 결과를 받는 창구.
  *
- * 네트워크 가로채기만으로는 "지금 화면에 보이는 영상"을 알 수 없고, 확장자 없이 XHR/fetch로만
- * 불려 오는 위장 플레이리스트도 놓칠 수 있다. DOM 스캐너와 fetch/XHR 관찰기를 함께 돌린다.
+ * 확장자 위장(.jpg 등), 일회용 토큰, 암호화 후 JS에서 `new Blob(["#EXTM3U..."])`로 복호화해
+ * 재생하는 사이트까지 잡아내기 위해 DOM 스캐너·Blob/XHR/fetch 본문 포착기·플레이어 메모리 추출기를
+ * 함께 운용한다.
  */
 class VideoJsBridge(
     private val scope: CoroutineScope,
@@ -48,10 +51,28 @@ class VideoJsBridge(
             if (url.isBlank() || url.startsWith("blob:") || url.startsWith("data:")) return
             val info = pageInfo()
             val hdrs = headers()
-            if (kindHint == "extm3u") {
-                VideoSniffer.offerConfirmedHls(detections, url, hdrs, info.url, info.title)
-            } else {
-                VideoSniffer.offerFromDom(
+            when (kindHint) {
+                "extm3u" -> VideoSniffer.offerConfirmedHls(
+                    store = detections,
+                    url = url,
+                    headers = hdrs,
+                    pageUrl = info.url,
+                    pageTitle = info.title,
+                    sourceTag = "JS#EXTM3U",
+                )
+
+                "probe_any" -> VideoSniffer.offerFromDom(
+                    scope = scope,
+                    store = detections,
+                    url = url,
+                    headers = hdrs,
+                    pageUrl = info.url,
+                    pageTitle = info.title,
+                    isLikelyMediaFetch = true,
+                    bypassStaticFilter = true,
+                )
+
+                else -> VideoSniffer.offerFromDom(
                     scope = scope,
                     store = detections,
                     url = url,
@@ -63,6 +84,35 @@ class VideoJsBridge(
             }
         } catch (t: Throwable) {
             Log.w(TAG, "JS 후킹 주소 처리 실패", t)
+        }
+    }
+
+    /**
+     * JS가 직접 포착한 `#EXTM3U` 본문을 등록한다.
+     * `Blob(["#EXTM3U..."])`, `arraybuffer` XHR, `.jpg` 위장 매니페스트, `hls.js` 메모리 복원본 모두 여기로 모인다.
+     */
+    @JavascriptInterface
+    fun onInlineM3u8(m3u8Text: String, baseUrl: String, sourceHint: String) {
+        try {
+            val info = pageInfo()
+            val registeredUrl = InlinePlaylistRegistry.register(
+                rawText = m3u8Text,
+                rawBaseUrl = baseUrl,
+                pageUrl = info.url,
+            ) ?: return
+
+            val hdrs = headers()
+            DebugLog.log("감지", "인라인 HLS 포착($sourceHint) · ${registeredUrl.take(100)}")
+            VideoSniffer.offerConfirmedHls(
+                store = detections,
+                url = registeredUrl,
+                headers = hdrs,
+                pageUrl = info.url,
+                pageTitle = info.title,
+                sourceTag = "인라인($sourceHint)",
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "인라인 M3U8 처리 실패 ($sourceHint)", t)
         }
     }
 
@@ -96,10 +146,11 @@ class VideoJsBridge(
         private const val VISIBLE_RATIO = "0.5"
 
         /**
-         * 페이지 로드가 시작/완료되면 주입한다.
+         * 페이지 시작(onPageStarted)·커밋·완료 시점에 주입한다.
          *
-         * 스크롤·재생·크기 변경 때마다 다시 훑고, XHR/fetch로 오가는 위장 플레이리스트(#EXTM3U)도
-         * 본문 앞머리로 직접 잡아낸다.
+         * 1) Blob 생성자 및 createObjectURL 감시로 암호화 복호화 후 메모리에서 생성되는 M3U8 포착
+         * 2) XHR(text + arraybuffer) 및 fetch 응답 본문 앞머리의 #EXTM3U 직접 포착
+         * 3) 이미 재생 중인 hls.js / 주요 플레이어 인스턴스 메모리에서 세그먼트 목록 복원
          */
         val SCANNER_JS = """
         (function () {
@@ -121,16 +172,112 @@ class VideoJsBridge(
             return !!u && u.indexOf('blob:') !== 0 && u.indexOf('data:') !== 0;
           }
 
+          // 연속 번호가 붙은 개별 세그먼트(_0001.jpg, seg12.ts 등)인지 판별한다.
+          var segRe = /(?:[_\/-]\d{3,6}\.(?:ts|m4s|jpg|jpeg|png|gif|aac|mp4)|\.(?:ts|m4s|vtt|key))(?:[?#]|$)/i;
+          function looksLikeSegment(u) {
+            return !!u && segRe.test(u);
+          }
+
           function looksMediaUrl(u) {
-            if (!usable(u)) return false;
+            if (!usable(u) || looksLikeSegment(u)) return false;
             var s = u.toLowerCase();
-            if (s.indexOf('.ts') > 0 || s.indexOf('.m4s') > 0 || s.indexOf('.vtt') > 0) return false;
             return s.indexOf('.m3u8') > 0 || s.indexOf('.mp4') > 0 || s.indexOf('.m4v') > 0 ||
               s.indexOf('.webm') > 0 || s.indexOf('/hls/') > 0 || s.indexOf('/vod/') > 0 ||
               s.indexOf('manifest') > 0 || s.indexOf('playlist') > 0 || s.indexOf('mime=video') > 0;
           }
 
-          // XHR / fetch에서 확장자 없이 내려오는 #EXTM3U 플레이리스트를 직접 포착한다.
+          // 바이트 배열 앞 64바이트 안에 "#EXTM3U" (23 45 58 54 4D 33 55) 시그니처가 있는지 확인한다.
+          function hasExtM3uBytes(buf) {
+            try {
+              var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf, 0, Math.min(64, buf.byteLength));
+              var len = Math.min(64, u8.length);
+              for (var i = 0; i + 6 < len; i++) {
+                if (u8[i] === 0x23 && u8[i + 1] === 0x45 && u8[i + 2] === 0x58 &&
+                    u8[i + 3] === 0x54 && u8[i + 4] === 0x4D && u8[i + 5] === 0x33 &&
+                    u8[i + 6] === 0x55) {
+                  return true;
+                }
+              }
+            } catch (e) { }
+            return false;
+          }
+
+          function decodeUtf8(buf) {
+            try {
+              return new TextDecoder('utf-8').decode(buf);
+            } catch (e) { return ''; }
+          }
+
+          var reportedHashes = {};
+          function reportM3u8Once(txt, base, src) {
+            if (!txt || txt.indexOf('#EXTM3U') < 0) return;
+            var sig = txt.length + ':' + txt.slice(0, 120) + ':' + txt.slice(-80);
+            if (reportedHashes[sig]) return;
+            reportedHashes[sig] = 1;
+            bridge.onInlineM3u8(txt, base || document.baseURI, src);
+          }
+
+          // 1) new Blob(["#EXTM3U..."]) 가로채기 — 암호화된 매니페스트를 JS가 복호화해 넘기는 순간 포착
+          try {
+            var OrigBlob = window.Blob;
+            if (OrigBlob && !OrigBlob.__vdlWrapped) {
+              var WrappedBlob = function (parts, options) {
+                var instance = (typeof Reflect !== 'undefined' && Reflect.construct)
+                  ? Reflect.construct(OrigBlob, arguments, new.target || WrappedBlob)
+                  : (options !== undefined ? new OrigBlob(parts, options) : new OrigBlob(parts));
+                try {
+                  if (parts && parts.length > 0 && instance.size >= 7 && instance.size < 1572864) {
+                    var p0 = parts[0];
+                    if (typeof p0 === 'string') {
+                      if (p0.slice(0, 128).indexOf('#EXTM3U') >= 0) {
+                        var joined = '';
+                        for (var pi = 0; pi < parts.length; pi++) joined += String(parts[pi]);
+                        reportM3u8Once(joined, document.baseURI, 'Blob');
+                      }
+                    } else if (p0 instanceof ArrayBuffer && hasExtM3uBytes(p0)) {
+                      reportM3u8Once(decodeUtf8(p0), document.baseURI, 'Blob-AB');
+                    } else if (ArrayBuffer.isView && ArrayBuffer.isView(p0)) {
+                      var view = new Uint8Array(p0.buffer, p0.byteOffset, Math.min(64, p0.byteLength));
+                      if (hasExtM3uBytes(view)) {
+                        var fullView = new Uint8Array(p0.buffer, p0.byteOffset, p0.byteLength);
+                        reportM3u8Once(decodeUtf8(fullView), document.baseURI, 'Blob-U8');
+                      }
+                    }
+                  }
+                } catch (e) { }
+                return instance;
+              };
+              WrappedBlob.prototype = OrigBlob.prototype;
+              WrappedBlob.__vdlWrapped = true;
+              window.Blob = WrappedBlob;
+            }
+          } catch (e) { }
+
+          // 2) URL.createObjectURL 감시 (Blob 플레이리스트 보조 포착)
+          try {
+            if (window.URL && window.URL.createObjectURL && !window.URL.createObjectURL.__vdlWrapped) {
+              var origCreateObjUrl = window.URL.createObjectURL;
+              var wrappedCreate = function (obj) {
+                var outUrl = origCreateObjUrl.apply(this, arguments);
+                try {
+                  if (obj && typeof obj.size === 'number' && obj.size >= 7 && obj.size < 1572864 && obj.text) {
+                    obj.slice(0, 64).text().then(function (head) {
+                      if (head && head.indexOf('#EXTM3U') >= 0) {
+                        obj.text().then(function (full) {
+                          reportM3u8Once(full, document.baseURI, 'ObjectURL');
+                        }).catch(function () { });
+                      }
+                    }).catch(function () { });
+                  }
+                } catch (e) { }
+                return outUrl;
+              };
+              wrappedCreate.__vdlWrapped = true;
+              window.URL.createObjectURL = wrappedCreate;
+            }
+          } catch (e) { }
+
+          // 3) XHR 가로채기 — text 및 arraybuffer 모두에서 #EXTM3U 직접 추출(.jpg 위장·POST 포함)
           try {
             var origOpen = XMLHttpRequest.prototype.open;
             XMLHttpRequest.prototype.open = function (method, url) {
@@ -139,15 +286,23 @@ class VideoJsBridge(
                 this.addEventListener('load', function () {
                   try {
                     var finalUrl = this.responseURL || this.__vdlUrl || '';
-                    if (!usable(finalUrl)) return;
                     if (this.responseType === '' || this.responseType === 'text') {
                       var txt = this.responseText;
-                      if (txt && txt.slice(0, 64).indexOf('#EXTM3U') >= 0) {
-                        bridge.onHookedUrl(finalUrl, 'extm3u');
+                      if (txt && txt.slice(0, 128).indexOf('#EXTM3U') >= 0) {
+                        reportM3u8Once(txt, usable(finalUrl) ? finalUrl : document.baseURI, 'XHR');
+                        return;
+                      }
+                    } else if (this.responseType === 'arraybuffer' && this.response &&
+                               this.response.byteLength >= 7 && this.response.byteLength < 1572864) {
+                      if (hasExtM3uBytes(this.response)) {
+                        var abTxt = decodeUtf8(this.response);
+                        reportM3u8Once(abTxt, usable(finalUrl) ? finalUrl : document.baseURI, 'XHR-AB');
                         return;
                       }
                     }
-                    if (looksMediaUrl(finalUrl)) bridge.onHookedUrl(finalUrl, 'media');
+                    if (usable(finalUrl) && looksMediaUrl(finalUrl)) {
+                      bridge.onHookedUrl(finalUrl, 'media');
+                    }
                   } catch (e) { }
                 });
               } catch (e) { }
@@ -155,6 +310,7 @@ class VideoJsBridge(
             };
           } catch (e) { }
 
+          // 4) fetch 가로채기 — 확장자에 상관없이 비-세그먼트 소형 응답에서 #EXTM3U 포착
           try {
             if (window.fetch) {
               var origFetch = window.fetch;
@@ -166,21 +322,16 @@ class VideoJsBridge(
                 return origFetch.apply(this, arguments).then(function (resp) {
                   try {
                     var finalUrl = (resp && resp.url) ? resp.url : reqUrl;
-                    if (usable(finalUrl)) {
-                      var ct = (resp.headers && resp.headers.get('content-type') || '').toLowerCase();
-                      if (ct.indexOf('mpegurl') >= 0) {
-                        bridge.onHookedUrl(finalUrl, 'extm3u');
-                      } else if (looksMediaUrl(finalUrl)) {
-                        bridge.onHookedUrl(finalUrl, 'media');
-                      } else if (ct.indexOf('text/') >= 0 || ct.indexOf('octet-stream') >= 0 || ct === '') {
-                        var cl = parseInt(resp.headers && resp.headers.get('content-length') || '0', 10);
-                        if (!cl || cl < 524288) {
-                          resp.clone().text().then(function (t) {
-                            if (t && t.slice(0, 64).indexOf('#EXTM3U') >= 0) {
-                              bridge.onHookedUrl(finalUrl, 'extm3u');
-                            }
-                          }).catch(function () { });
-                        }
+                    if (!looksLikeSegment(finalUrl)) {
+                      var cl = parseInt(resp.headers && resp.headers.get('content-length') || '0', 10);
+                      if (!cl || cl < 1572864) {
+                        resp.clone().arrayBuffer().then(function (ab) {
+                          if (ab && ab.byteLength >= 7 && ab.byteLength < 1572864 && hasExtM3uBytes(ab)) {
+                            reportM3u8Once(decodeUtf8(ab), usable(finalUrl) ? finalUrl : document.baseURI, 'fetch');
+                          } else if (usable(finalUrl) && looksMediaUrl(finalUrl)) {
+                            bridge.onHookedUrl(finalUrl, 'media');
+                          }
+                        }).catch(function () { });
                       }
                     }
                   } catch (e) { }
@@ -189,6 +340,127 @@ class VideoJsBridge(
               };
             }
           } catch (e) { }
+
+          // 5) 이미 초기화된 hls.js / DPlayer / Artplayer / Video.js / JWPlayer 메모리에서 복원
+          function rebuildM3u8FromHlsInstance(hls) {
+            try {
+              if (!hls) return false;
+              if (usable(hls.url)) {
+                bridge.onHookedUrl(absolute(hls.url), 'probe_any');
+              }
+              var levels = hls.levels;
+              if (!Array.isArray(levels) || levels.length === 0) return false;
+              var bestDetails = null;
+              var bestBw = -1;
+              for (var i = 0; i < levels.length; i++) {
+                var lv = levels[i];
+                if (lv && lv.details && Array.isArray(lv.details.fragments) && lv.details.fragments.length > 0) {
+                  var bw = lv.bitrate || i;
+                  if (bw >= bestBw) { bestBw = bw; bestDetails = lv.details; }
+                }
+                if (lv && Array.isArray(lv.url) && usable(lv.url[0])) {
+                  bridge.onHookedUrl(absolute(lv.url[0]), 'probe_any');
+                } else if (lv && typeof lv.url === 'string' && usable(lv.url)) {
+                  bridge.onHookedUrl(absolute(lv.url), 'probe_any');
+                }
+              }
+              if (!bestDetails) return false;
+              var frags = bestDetails.fragments;
+              var lines = ['#EXTM3U', '#EXT-X-VERSION:3'];
+              var targetDur = Math.ceil(bestDetails.targetduration || 10);
+              lines.push('#EXT-X-TARGETDURATION:' + targetDur);
+              lines.push('#EXT-X-MEDIA-SEQUENCE:' + (frags[0].sn || 0));
+              var lastKeyLine = '';
+              var initAdded = false;
+              for (var f = 0; f < frags.length; f++) {
+                var fg = frags[f];
+                if (!fg || !fg.url) continue;
+                if (!initAdded && fg.initSegment && fg.initSegment.url) {
+                  lines.push('#EXT-X-MAP:URI="' + fg.initSegment.url + '"');
+                  initAdded = true;
+                }
+                if (fg.decryptdata && fg.decryptdata.method && fg.decryptdata.uri) {
+                  var kl = '#EXT-X-KEY:METHOD=' + fg.decryptdata.method + ',URI="' + fg.decryptdata.uri + '"';
+                  if (fg.decryptdata.iv) {
+                    var ivArr = fg.decryptdata.iv;
+                    var hex = '0x';
+                    for (var b = 0; b < ivArr.length; b++) {
+                      var hv = (ivArr[b] & 0xFF).toString(16);
+                      hex += hv.length < 2 ? '0' + hv : hv;
+                    }
+                    kl += ',IV=' + hex;
+                  }
+                  if (kl !== lastKeyLine) { lines.push(kl); lastKeyLine = kl; }
+                }
+                if (fg.cc > 0 && f > 0 && fg.cc !== frags[f - 1].cc) {
+                  lines.push('#EXT-X-DISCONTINUITY');
+                }
+                lines.push('#EXTINF:' + (fg.duration || 5).toFixed(3) + ',');
+                lines.push(fg.url);
+              }
+              if (!bestDetails.live) lines.push('#EXT-X-ENDLIST');
+              reportM3u8Once(lines.join('\n'), document.baseURI, 'hls.js-mem');
+              return true;
+            } catch (e) { return false; }
+          }
+
+          function inspectPlayerObjects(win, doc) {
+            try {
+              var candidates = [];
+              var keys = Object.getOwnPropertyNames(win);
+              for (var i = 0; i < keys.length && candidates.length < 12; i++) {
+                var k = keys[i];
+                if (k === 'webkitStorageInfo' || k === 'Infinity' || k === 'NaN') continue;
+                try {
+                  var val = win[k];
+                  if (!val || typeof val !== 'object') continue;
+                  if (Array.isArray(val.levels) && typeof val.loadSource === 'function') {
+                    candidates.push(val);
+                  } else if (val.hls && Array.isArray(val.hls.levels)) {
+                    candidates.push(val.hls);
+                  } else if (val.plugins && val.plugins.hls && Array.isArray(val.plugins.hls.levels)) {
+                    candidates.push(val.plugins.hls);
+                  } else if (val.options && val.options.video && usable(val.options.video.url)) {
+                    bridge.onHookedUrl(absolute(val.options.video.url, doc.baseURI), 'probe_any');
+                  }
+                } catch (e) { }
+              }
+              var vids = doc.querySelectorAll('video');
+              for (var v = 0; v < vids.length; v++) {
+                var ve = vids[v];
+                var vkeys = Object.getOwnPropertyNames(ve);
+                for (var vk = 0; vk < vkeys.length; vk++) {
+                  try {
+                    var prop = ve[vkeys[vk]];
+                    if (prop && typeof prop === 'object') {
+                      if (Array.isArray(prop.levels) && typeof prop.loadSource === 'function') {
+                        candidates.push(prop);
+                      } else if (prop.hls && Array.isArray(prop.hls.levels)) {
+                        candidates.push(prop.hls);
+                      }
+                    }
+                  } catch (e) { }
+                }
+              }
+              if (win.Artplayer && Array.isArray(win.Artplayer.instances)) {
+                for (var a = 0; a < win.Artplayer.instances.length; a++) {
+                  var art = win.Artplayer.instances[a];
+                  if (art && usable(art.url)) bridge.onHookedUrl(absolute(art.url, doc.baseURI), 'probe_any');
+                  if (art && art.hls) candidates.push(art.hls);
+                }
+              }
+              if (typeof win.jwplayer === 'function') {
+                try {
+                  var jw = win.jwplayer();
+                  var item = jw && jw.getPlaylistItem && jw.getPlaylistItem();
+                  if (item && usable(item.file)) bridge.onHookedUrl(absolute(item.file, doc.baseURI), 'probe_any');
+                } catch (e) { }
+              }
+              for (var c = 0; c < candidates.length; c++) {
+                rebuildM3u8FromHlsInstance(candidates[c]);
+              }
+            } catch (e) { }
+          }
 
           function srcsOf(v, base) {
             var out = [];
@@ -249,6 +521,7 @@ class VideoJsBridge(
 
           var lastKey = '';
           var seq = 0;
+          var inspectedBlobVideos = false;
 
           function collectDocs() {
             var docs = [{ doc: document, win: window, frameEl: null }];
@@ -263,10 +536,34 @@ class VideoJsBridge(
             return docs;
           }
 
+          // 페이지 시작부터 기록된 초기 XHR/fetch 요청 중 세그먼트가 아닌 후보를 프로브한다.
+          function probeInitialNetworkEntries(docs) {
+            for (var d = 0; d < docs.length; d++) {
+              var w = docs[d].win;
+              if (!w.performance || !w.performance.getEntriesByType) continue;
+              var entries = w.performance.getEntriesByType('resource') || [];
+              var sent = 0;
+              for (var e = 0; e < entries.length && sent < 25; e++) {
+                var name = entries[e].name || '';
+                if (!usable(name) || looksLikeSegment(name)) continue;
+                var initType = (entries[e].initiatorType || '').toLowerCase();
+                if (looksMediaUrl(name)) {
+                  bridge.onHookedUrl(name, 'media');
+                  sent++;
+                } else if (initType === 'xmlhttprequest' || initType === 'fetch' ||
+                           initType === 'video' || initType === 'audio') {
+                  bridge.onHookedUrl(name, 'probe_any');
+                  sent++;
+                }
+              }
+            }
+          }
+
           function scan(forceChanged) {
             var all = [];
             var items = [];
             var visibleCount = 0;
+            var hasBlobVideo = false;
             var docs = collectDocs();
 
             for (var d = 0; d < docs.length; d++) {
@@ -278,6 +575,7 @@ class VideoJsBridge(
               for (var i = 0; i < videos.length; i++) {
                 var v = videos[i];
                 if (!v.__vdlId) { seq++; v.__vdlId = 'v' + seq; }
+                if ((v.currentSrc || '').indexOf('blob:') === 0) hasBlobVideo = true;
 
                 var srcs = srcsOf(v, base);
                 for (var j = 0; j < srcs.length; j++) all.push(srcs[j]);
@@ -302,6 +600,15 @@ class VideoJsBridge(
                 var u = extra[k].getAttribute('src') || extra[k].getAttribute('href');
                 if (usable(u)) all.push(absolute(u, base));
               }
+            }
+
+            // blob: 영상이 재생 중인데 일반 URL이 안 잡혔다면 플레이어 객체와 초기 XHR 기록을 자동 탐색한다.
+            if (hasBlobVideo && all.length === 0 && (!inspectedBlobVideos || forceChanged)) {
+              inspectedBlobVideos = true;
+              for (var pd = 0; pd < docs.length; pd++) {
+                inspectPlayerObjects(docs[pd].win, docs[pd].doc);
+              }
+              probeInitialNetworkEntries(docs);
             }
 
             var images = document.querySelectorAll('img');
@@ -354,25 +661,18 @@ class VideoJsBridge(
             }));
           }
 
-          // 목록을 지운 뒤에도 이미 로드된 HLS/MP4 네트워크 엔트리와 인라인 스크립트를 다시 건져 올린다.
+          // '새로 스캔' 시 보고 중복 캐시까지 풀고 초기 네트워크·플레이어·스크립트를 전수 재탐색한다.
           window.__vdlForceRescan = function () {
             lastKey = '';
+            reportedHashes = {};
+            inspectedBlobVideos = false;
             try {
               var docs = collectDocs();
               for (var d = 0; d < docs.length; d++) {
-                var w = docs[d].win;
-                if (w.performance && w.performance.getEntriesByType) {
-                  var entries = w.performance.getEntriesByType('resource') || [];
-                  for (var e = entries.length - 1; e >= 0; e--) {
-                    var name = entries[e].name || '';
-                    var initType = (entries[e].initiatorType || '').toLowerCase();
-                    if (looksMediaUrl(name) || initType === 'video' || initType === 'audio') {
-                      bridge.onHookedUrl(name, 'media');
-                    }
-                  }
-                }
+                inspectPlayerObjects(docs[d].win, docs[d].doc);
               }
-              // 인라인 스크립트 안에 박힌 m3u8 / mp4 URL도 추출한다.
+              probeInitialNetworkEntries(docs);
+
               var scripts = document.querySelectorAll('script');
               var re = /https?:\/\/[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?/gi;
               var found = 0;
@@ -415,10 +715,15 @@ class VideoJsBridge(
         })();
         """.trimIndent()
 
-        /** 현재 페이지의 DOM·iframe·DRM·네트워크 미디어 상태를 진단용 JSON 문자열로 뽑아낸다. */
+        /**
+         * 현재 페이지의 DOM·iframe·DRM·초기 XHR 요청·세그먼트 요약을 진단용 JSON으로 뽑아낸다.
+         * 반복되는 세그먼트 요청에 가려 초기 매니페스트 요청이 안 보이던 문제를 막기 위해
+         * 초기 비-세그먼트 요청과 세그먼트 요약을 분리해 수집한다.
+         */
         val DIAGNOSE_PAGE_JS = """
         (function () {
           try {
+            var segRe = /(?:[_\/-]\d{3,6}\.(?:ts|m4s|jpg|jpeg|png|gif|aac|mp4)|\.(?:ts|m4s|vtt|key))(?:[?#]|$)/i;
             var vids = [];
             var vNodes = document.querySelectorAll('video');
             for (var i = 0; i < vNodes.length && i < 10; i++) {
@@ -438,21 +743,39 @@ class VideoJsBridge(
               if (fsrc) frames.push(fsrc.slice(0, 160));
             }
             var res = [];
+            var segCount = 0;
+            var lastSegSample = '';
             if (window.performance && window.performance.getEntriesByType) {
               var entries = window.performance.getEntriesByType('resource') || [];
-              for (var e = entries.length - 1; e >= 0 && res.length < 15; e--) {
+              for (var e = 0; e < entries.length; e++) {
                 var n = entries[e].name || '';
                 var t = (entries[e].initiatorType || '').toLowerCase();
+                if (segRe.test(n)) {
+                  segCount++;
+                  lastSegSample = t + ': ' + n.slice(0, 150);
+                  continue;
+                }
                 var nl = n.toLowerCase();
-                if (t === 'video' || t === 'audio' || t === 'xmlhttprequest' || t === 'fetch' ||
-                    nl.indexOf('m3u8') >= 0 || nl.indexOf('mp4') >= 0 || nl.indexOf('video') >= 0 ||
-                    nl.indexOf('hls') >= 0 || nl.indexOf('stream') >= 0 || nl.indexOf('play') >= 0) {
+                if (res.length < 12 &&
+                    (t === 'video' || t === 'audio' || t === 'xmlhttprequest' || t === 'fetch' ||
+                     nl.indexOf('m3u8') >= 0 || nl.indexOf('mp4') >= 0 || nl.indexOf('hls') >= 0 ||
+                     nl.indexOf('play') >= 0 || nl.indexOf('stream') >= 0)) {
                   res.push(t + ': ' + n.slice(0, 150));
                 }
               }
             }
+            if (segCount > 0) {
+              res.push('세그먼트요약(' + segCount + '건): ' + lastSegSample);
+            }
+            var players = [];
+            if (window.Hls) players.push('Hls.js');
+            if (window.DPlayer) players.push('DPlayer');
+            if (window.Artplayer) players.push('Artplayer');
+            if (window.videojs) players.push('Video.js');
+            if (window.jwplayer) players.push('JWPlayer');
             return JSON.stringify({
               readyState: document.readyState || '',
+              players: players.join(',') || '기본/번들',
               videos: vids,
               iframes: frames,
               resources: res

@@ -165,6 +165,9 @@ class BrowserTab(
 
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     this@BrowserTab.progress = newProgress
+                    if (newProgress in 15..85) {
+                        view?.evaluateJavascript(VideoJsBridge.SCANNER_JS, null)
+                    }
                 }
             }
 

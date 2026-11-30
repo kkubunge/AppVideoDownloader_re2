@@ -52,6 +52,7 @@ class SnifferWebViewClient(
         detections.onNewDocument(url)
         onLoadingChanged(true)
         onNavigate(url, view.canGoBack())
+        view.evaluateJavascript(VideoJsBridge.SCANNER_JS, null)
     }
 
     override fun onPageCommitVisible(view: WebView, url: String) {

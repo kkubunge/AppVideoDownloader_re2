@@ -234,7 +234,12 @@ object M3u8Parser {
         return result
     }
 
-    fun resolve(baseUrl: String, ref: String): String = runCatching {
-        URL(URL(baseUrl), ref).toString()
-    }.getOrDefault(ref)
+    fun resolve(baseUrl: String, ref: String): String {
+        if (ref.startsWith("data:", ignoreCase = true) || ref.startsWith("blob:", ignoreCase = true)) {
+            return ref
+        }
+        return runCatching {
+            URL(URL(baseUrl), ref).toString()
+        }.getOrDefault(ref)
+    }
 }

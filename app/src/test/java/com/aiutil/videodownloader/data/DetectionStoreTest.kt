@@ -94,4 +94,38 @@ class DetectionStoreTest {
         assertEquals(postUrl, onScreen[0].pageUrl)
         assertTrue(DetectionStore.extractMediaKeys(masterUrl).contains(mediaId))
     }
+
+    @Test
+    fun `single video detail page matches blob player to detected stream even without numeric media id`() {
+        val store = DetectionStore()
+        val pageUrl = "https://yaskorea01.tv/premium/?_Action=items&items_id=28"
+        val inlineUrl = "https://jkyuilkgjh88788.com/__vdl_inline__/a1b2c3d4e5f60718.m3u8"
+
+        store.add(
+            DetectedVideo(
+                url = inlineUrl,
+                pageUrl = pageUrl,
+                pageTitle = "테스트 영상",
+                kind = MediaKind.HLS,
+                detectedAt = 1_000L,
+            )
+        )
+
+        // 10초 뒤 스캔 보고 (blob: src라서 urls 비어 있고, 10자리 숫자 키도 없음)
+        store.setOnScreen(
+            items = listOf(
+                DetectionStore.ScreenItem(
+                    urls = emptyList(),
+                    posterUrl = null,
+                    link = null,
+                )
+            ),
+            count = 1,
+            changed = false,
+        )
+
+        val onScreen = store.onScreenVideos.value
+        assertEquals(1, onScreen.size)
+        assertEquals(inlineUrl, onScreen[0].url)
+    }
 }

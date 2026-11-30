@@ -2,6 +2,7 @@ package com.aiutil.videodownloader.download
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -138,5 +139,42 @@ class M3u8ParserTest {
         assertEquals(20, parsed.segments.size)
         assertEquals(100.0, parsed.totalDurationSec, 0.001)
         assertTrue(parsed.segments.all { it.url.endsWith(".jpg") })
+    }
+
+    @Test
+    fun `InlinePlaylistRegistry stores decrypted Blob M3U8 and preserves data URI AES key`() {
+        InlinePlaylistRegistry.clearMemoryForTest()
+        val pageUrl = "https://yaskorea01.tv/premium/?_Action=items&items_id=28"
+        val inlineKeyUri = "data:text/plain;base64,MDAxMTIyMzM0NDU1NjY3Nw=="
+        val blobM3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-KEY:METHOD=AES-128,URI="$inlineKeyUri"
+            #EXTINF:5.0,
+            https://jkyuilkgjh88788.com/C3079C72813F445997DBFCF14A1C8855/d762a9648c86af04_0001.jpg
+            #EXTINF:5.0,
+            https://jkyuilkgjh88788.com/C3079C72813F445997DBFCF14A1C8855/d762a9648c86af04_0002.jpg
+            #EXT-X-ENDLIST
+        """.trimIndent()
+
+        // 하위 화질이 전부 blob: 인 껍데기 마스터는 무시해야 한다.
+        val shellMaster = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080
+            blob:https://yaskorea01.tv/sub-variant-uuid
+        """.trimIndent()
+        assertNull(InlinePlaylistRegistry.register(shellMaster, pageUrl, pageUrl))
+
+        val registeredUrl = InlinePlaylistRegistry.register(blobM3u8, pageUrl, pageUrl)
+        assertNotNull(registeredUrl)
+        assertTrue(registeredUrl!!.startsWith("https://jkyuilkgjh88788.com/__vdl_inline__/"))
+        assertTrue(InlinePlaylistRegistry.isInlineUrl(registeredUrl))
+
+        val entry = InlinePlaylistRegistry.get(registeredUrl)
+        assertNotNull(entry)
+        val media = M3u8Parser.parseMedia(entry!!.text, entry.baseUrl)
+        assertEquals(2, media.segments.size)
+        assertEquals(inlineKeyUri, media.segments[0].key?.keyUrl)
     }
 }

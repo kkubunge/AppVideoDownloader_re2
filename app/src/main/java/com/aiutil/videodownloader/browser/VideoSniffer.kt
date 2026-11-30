@@ -66,6 +66,15 @@ object VideoSniffer {
     /** 자막 트랙의 플레이리스트. */
     private val SUBTITLE_MARKERS = listOf("/subtitles/", "/subtitle/", "webvtt")
 
+    /** `.jpg`/`.png`/`.txt` 등으로 확장자만 위장한 플레이리스트 파일명 힌트. */
+    private val DISGUISED_PLAYLIST_NAMES = listOf(
+        "index.", "master.", "playlist.", "manifest.", "chunklist",
+    )
+
+    /** 연속 번호가 붙은 개별 세그먼트(`_0024.jpg`, `-001.png` 등)는 프로브 대상에서 제외한다. */
+    private val NUMBERED_SEGMENT_PATH =
+        Regex("""[_/-]\d{3,6}\.(?:jpg|jpeg|png|gif|bmp|webp|ts|m4s|aac)$""", RegexOption.IGNORE_CASE)
+
     /** MP4로 인정할 최소 크기. 이보다 작으면 광고 범퍼나 미리보기일 가능성이 높다. */
     private const val MIN_MP4_BYTES = 150L * 1024
 
@@ -93,14 +102,22 @@ object VideoSniffer {
         pageUrl: String,
         pageTitle: String,
         isLikelyMediaFetch: Boolean = false,
+        bypassStaticFilter: Boolean = false,
     ) {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         val lower = url.lowercase()
         if (NOISE_HOSTS.any { it in lower }) return
 
+        val cleanPath = lower.substringBefore('?').substringBefore('#')
+        if (NUMBERED_SEGMENT_PATH.containsMatchIn(cleanPath)) return
+
         val ext = extensionOf(lower)
         if (ext in SEGMENT_EXTENSIONS) return
         if (SUBTITLE_MARKERS.any { it in lower }) return
+
+        val fileName = cleanPath.substringAfterLast('/')
+        val looksLikeDisguisedPlaylist = DISGUISED_PLAYLIST_NAMES.any { fileName.startsWith(it) } &&
+            ext != "html" && ext != "htm" && ext != "css"
 
         if (!store.markInspected(url)) return
 
@@ -140,45 +157,45 @@ object VideoSniffer {
                 )
             }
 
-            ext !in STATIC_NON_MEDIA_EXTENSIONS &&
-                (isLikelyMediaFetch || PROBE_HINTS.any { it in lower }) -> scope.launch(Dispatchers.IO) {
-                val meta = probeMeta(url, requestHeaders) ?: run {
-                    recordTrace("탐색응답없음", url)
-                    return@launch
-                }
-                val type = meta.contentType?.lowercase()?.substringBefore(';')?.trim()
-                val kind = when {
-                    meta.magicKind != null -> meta.magicKind
-                    type != null && type in HLS_MIME -> MediaKind.HLS
-                    type != null && type.startsWith("video/") -> MediaKind.MP4
-                    else -> {
-                        recordTrace("비영상(${type ?: "unknown"})", url)
+            (bypassStaticFilter || looksLikeDisguisedPlaylist || ext !in STATIC_NON_MEDIA_EXTENSIONS) &&
+                (isLikelyMediaFetch || looksLikeDisguisedPlaylist || PROBE_HINTS.any { it in lower }) ->
+                scope.launch(Dispatchers.IO) {
+                    val meta = probeMeta(url, requestHeaders) ?: run {
+                        recordTrace("탐색응답없음", url)
                         return@launch
                     }
-                }
-                if (kind == MediaKind.MP4 && meta.contentLength in 1 until MIN_MP4_BYTES) {
-                    recordTrace("소용량제외(${meta.contentLength}B)", url)
-                    return@launch
-                }
-                recordTrace("탐색채택($kind/${type ?: "magic"})", url)
-                store.add(
-                    DetectedVideo(
-                        url = url,
-                        pageUrl = pageUrl,
-                        pageTitle = pageTitle,
-                        kind = kind,
-                        mimeType = type,
-                        sizeBytes = meta.contentLength,
-                        headers = requestHeaders,
+                    val type = meta.contentType?.lowercase()?.substringBefore(';')?.trim()
+                    val kind = when {
+                        meta.magicKind != null -> meta.magicKind
+                        type != null && type in HLS_MIME -> MediaKind.HLS
+                        type != null && type.startsWith("video/") -> MediaKind.MP4
+                        else -> {
+                            recordTrace("비영상(${type ?: "unknown"})", url)
+                            return@launch
+                        }
+                    }
+                    if (kind == MediaKind.MP4 && meta.contentLength in 1 until MIN_MP4_BYTES) {
+                        recordTrace("소용량제외(${meta.contentLength}B)", url)
+                        return@launch
+                    }
+                    recordTrace("탐색채택($kind/${type ?: "magic"})", url)
+                    store.add(
+                        DetectedVideo(
+                            url = url,
+                            pageUrl = pageUrl,
+                            pageTitle = pageTitle,
+                            kind = kind,
+                            mimeType = type,
+                            sizeBytes = meta.contentLength,
+                            headers = requestHeaders,
+                        )
                     )
-                )
-            }
+                }
         }
     }
 
     /**
-     * 페이지 내 JS(fetch/XHR)가 응답 본문 앞부분이 `#EXTM3U`임을 직접 확인해 알려온 주소.
-     * 확장자가 `.txt`, `.json`, 혹은 아예 없더라도 확실한 HLS 플레이리스트다.
+     * 페이지 내 JS(Blob/fetch/XHR/플레이어 메모리)가 응답 본문이 `#EXTM3U`임을 직접 확인해 알려온 주소.
      */
     fun offerConfirmedHls(
         store: DetectionStore,
@@ -186,11 +203,12 @@ object VideoSniffer {
         headers: Map<String, String>,
         pageUrl: String,
         pageTitle: String,
+        sourceTag: String = "JS#EXTM3U",
     ) {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         if (SUBTITLE_MARKERS.any { it in url.lowercase() }) return
         store.markInspected(url)
-        recordTrace("JS본문#EXTM3U채택", url)
+        recordTrace("${sourceTag}채택", url)
         store.add(
             DetectedVideo(
                 url = url,
@@ -212,9 +230,10 @@ object VideoSniffer {
         pageUrl: String,
         pageTitle: String,
         isLikelyMediaFetch: Boolean = false,
+        bypassStaticFilter: Boolean = false,
     ) {
         if (url.startsWith("blob:") || url.startsWith("data:")) return
-        offer(scope, store, url, headers, pageUrl, pageTitle, isLikelyMediaFetch)
+        offer(scope, store, url, headers, pageUrl, pageTitle, isLikelyMediaFetch, bypassStaticFilter)
     }
 
     private data class Meta(

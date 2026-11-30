@@ -5,6 +5,7 @@ import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.download.HlsDownloader
 import com.aiutil.videodownloader.model.MediaKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -28,6 +29,15 @@ object SiteDiagnostics {
         DebugLog.log("진단", "주소: ${tab.url}")
         DebugLog.log("진단", "제목: ${tab.title.ifBlank { "(제목 없음)" }}")
 
+        // 진단 직전에 플레이어 메모리 추출기와 초기 XHR 프로브를 한 번 깨워 놓친 후보를 끌어올린다.
+        withContext(Dispatchers.Main) {
+            tab.webView.evaluateJavascript(
+                VideoJsBridge.SCANNER_JS + "\n" + VideoJsBridge.FORCE_RESCAN_JS,
+                null,
+            )
+        }
+        delay(500)
+
         // 1) 페이지 내부 DOM / iframe / DRM / 리소스 점검
         var drmDetected = false
         var videoTagCount = 0
@@ -38,6 +48,7 @@ object SiteDiagnostics {
             runCatching {
                 val root = JSONObject(domJson)
                 val readyState = root.optString("readyState", "?")
+                val players = root.optString("players", "기본")
                 val videos = root.optJSONArray("videos")
                 val iframes = root.optJSONArray("iframes")
                 val resources = root.optJSONArray("resources")
@@ -46,7 +57,7 @@ object SiteDiagnostics {
                 iframeCount = iframes?.length() ?: 0
                 DebugLog.log(
                     "진단",
-                    "문서상태=$readyState · <video>=${videoTagCount}개 · <iframe>=${iframeCount}개",
+                    "문서상태=$readyState · 플레이어=$players · <video>=${videoTagCount}개 · <iframe>=${iframeCount}개",
                 )
 
                 if (videos != null) {
@@ -70,7 +81,7 @@ object SiteDiagnostics {
                 }
 
                 if (resources != null && resources.length() > 0) {
-                    for (i in 0 until minOf(resources.length(), 8)) {
+                    for (i in 0 until minOf(resources.length(), 13)) {
                         DebugLog.log("진단", "리소스#${i + 1}: ${resources.optString(i)}")
                     }
                 }

@@ -454,8 +454,34 @@ object HlsDownloader {
         val raw = fetchBytes(segment.url, headers)
         val key = segment.key ?: return raw
         val keyBytes = keyCache[key.keyUrl]
-            ?: fetchBytes(key.keyUrl, headers).also { keyCache[key.keyUrl] = it }
+            ?: fetchKeyBytes(key.keyUrl, headers).also { keyCache[key.keyUrl] = it }
         return decryptAes128(raw, keyBytes, key.ivHex, segment.sequence)
+    }
+
+    /** AES-128 키를 가져온다. `data:...;base64,...` 인라인 키와 `text/plain` 16바이트 키도 지원한다. */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    private suspend fun fetchKeyBytes(keyUrl: String, headers: Map<String, String>): ByteArray {
+        if (keyUrl.startsWith("data:", ignoreCase = true)) {
+            val payload = keyUrl.substringAfter(',', "")
+            val isBase64 = keyUrl.substringBefore(',').contains("base64", ignoreCase = true)
+            val decoded = if (isBase64) {
+                kotlin.io.encoding.Base64.decode(payload.trim())
+            } else {
+                java.net.URLDecoder.decode(payload, "ISO-8859-1").toByteArray(Charsets.ISO_8859_1)
+            }
+            if (decoded.isEmpty()) throw IOException("인라인 암호화 키가 비어 있다")
+            return decoded
+        }
+        val raw = fetchBytes(keyUrl, headers, allowTextualKey = true)
+        // 일부 서버가 16바이트 바이너리 대신 32글자 16진수 문자열로 키를 내려주는 경우 대응
+        if (raw.size == 32 && raw.all {
+                val c = it.toInt().toChar()
+                c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+            }
+        ) {
+            return hexToBytes(String(raw, Charsets.US_ASCII))
+        }
+        return raw
     }
 
     private fun decryptAes128(
@@ -547,8 +573,14 @@ object HlsDownloader {
      * 리다이렉트를 따라갔다면 조각의 상대 경로는 **최종 주소**를 기준으로 풀어야 한다.
      * 원래 주소로 풀면 전혀 다른 곳을 가리키게 되고, 서버는 보통 오류 페이지를 돌려준다.
      */
-    private fun fetchPlaylist(url: String, headers: Map<String, String>): Playlist =
-        Http.client.newCall(Http.requestBuilder(url, headers).get().build()).execute().use { resp ->
+    private fun fetchPlaylist(url: String, headers: Map<String, String>): Playlist {
+        InlinePlaylistRegistry.get(url)?.let { cached ->
+            return Playlist(cached.text, cached.baseUrl)
+        }
+        if (InlinePlaylistRegistry.isInlineUrl(url)) {
+            throw IOException("브라우저 메모리 플레이리스트가 만료되었습니다. 원본 페이지에서 새로 스캔 후 받아 주세요")
+        }
+        return Http.client.newCall(Http.requestBuilder(url, headers).get().build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("플레이리스트를 받지 못했다 (${resp.code})")
             val body = resp.body?.string() ?: throw IOException("플레이리스트가 비어 있다")
             if (!body.contains("#EXTM3U")) {
@@ -556,13 +588,18 @@ object HlsDownloader {
             }
             Playlist(body, resp.request.url.toString())
         }
+    }
 
     /** 한 번 끊겼다고 전체가 날아가면 아깝다. 몇 번 더 시도해 본다. */
-    private suspend fun fetchBytes(url: String, headers: Map<String, String>): ByteArray {
+    private suspend fun fetchBytes(
+        url: String,
+        headers: Map<String, String>,
+        allowTextualKey: Boolean = false,
+    ): ByteArray {
         var last: IOException? = null
         repeat(SEGMENT_ATTEMPTS) { attempt ->
             try {
-                return fetchBytesOnce(url, headers)
+                return fetchBytesOnce(url, headers, allowTextualKey)
             } catch (e: IOException) {
                 last = e
                 if (attempt < SEGMENT_ATTEMPTS - 1) delay(RETRY_DELAY_MS * (attempt + 1))
@@ -571,23 +608,28 @@ object HlsDownloader {
         throw last ?: IOException("조각을 받지 못했다")
     }
 
-    private fun fetchBytesOnce(url: String, headers: Map<String, String>): ByteArray =
+    private fun fetchBytesOnce(
+        url: String,
+        headers: Map<String, String>,
+        allowTextualKey: Boolean = false,
+    ): ByteArray =
         Http.client.newCall(Http.requestBuilder(url, headers).get().build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("조각을 받지 못했다 (${resp.code})")
 
+            val bytes = resp.body?.bytes() ?: throw IOException("조각이 비어 있다")
+            if (bytes.isEmpty()) throw IOException("조각이 비어 있다")
+
             // 오류를 404가 아니라 200 + HTML/JSON으로 돌려주는 서버가 많다.
-            // 그대로 이어 붙이면 재생되지 않는 파일이 만들어진다.
+            // 단, 16/32바이트 AES 키 파일을 text/plain으로 내려주는 서버는 허용한다.
             val type = resp.header("Content-Type")?.lowercase().orEmpty()
-            if (TEXTUAL_TYPES.any { it in type }) {
+            val isValidSmallKey = allowTextualKey && (bytes.size == 16 || bytes.size == 32)
+            if (!isValidSmallKey && TEXTUAL_TYPES.any { it in type }) {
                 throw IOException(
                     "조각 대신 오류 응답을 받았습니다 " +
                         "(${resp.code} ${type.substringBefore(';')} · ${hostOf(url)}). " +
                         "주소가 만료됐거나 로그인이 필요할 수 있습니다"
                 )
             }
-
-            val bytes = resp.body?.bytes() ?: throw IOException("조각이 비어 있다")
-            if (bytes.isEmpty()) throw IOException("조각이 비어 있다")
             bytes
         }
 
