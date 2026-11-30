@@ -43,6 +43,8 @@ fun DownloadConfirmSheet(
     plan: BrowserViewModel.DownloadPlan,
     selectedIndex: Int,
     onSelectVariant: (Int) -> Unit,
+    onShowList: () -> Unit = {},
+    onRescan: () -> Unit = {},
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -56,7 +58,17 @@ fun DownloadConfirmSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("다운로드", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("다운로드", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onShowList) { Text("목록 보기") }
+                    TextButton(onClick = onRescan) { Text("새로 스캔") }
+                }
+            }
 
             Text(
                 text = plan.fileName,

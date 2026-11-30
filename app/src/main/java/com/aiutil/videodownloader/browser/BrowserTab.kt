@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.core.Http
 import com.aiutil.videodownloader.data.DetectionStore
 import com.aiutil.videodownloader.model.DetectedVideo
@@ -19,6 +20,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONTokener
+import kotlin.coroutines.resume
 
 /**
  * 브라우저 탭 하나. 자기 WebView와 자기 감지 목록을 가진다.
@@ -279,6 +284,32 @@ class BrowserTab(
     fun reload() = webView.reload()
 
     fun stopLoading() = webView.stopLoading()
+
+    /**
+     * 엉킨 감지 목록을 깨끗이 비운 뒤 현재 문서의 DOM·네트워크 기록·스크립트를 즉시 다시 스캔한다.
+     * 페이지 전체 새로고침 없이도 이미 로드된 HLS/MP4 후보를 다시 불러올 수 있다.
+     */
+    fun rescanVideos() {
+        detections.clear()
+        DebugLog.log("감지", "목록 초기화 후 다시 스캔 · ${url.take(120)}")
+        webView.evaluateJavascript(
+            VideoJsBridge.SCANNER_JS + "\n" + VideoJsBridge.FORCE_RESCAN_JS,
+            null,
+        )
+    }
+
+    /** 현재 페이지의 <video>, <iframe>, DRM, 리소스 요청 상태를 JSON 문자열로 수집한다. */
+    suspend fun collectDomDiagnostics(): String = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { cont ->
+            webView.evaluateJavascript(VideoJsBridge.DIAGNOSE_PAGE_JS) { raw ->
+                val decoded = runCatching {
+                    if (raw.isNullOrBlank() || raw == "null") ""
+                    else JSONTokener(raw).nextValue()?.toString().orEmpty()
+                }.getOrDefault(raw.orEmpty())
+                if (cont.isActive) cont.resume(decoded)
+            }
+        }
+    }
 
     /** 다른 탭을 보여주기 전에 화면에서 떼어낸다. View는 부모가 하나뿐이다. */
     fun detachFromParent() {

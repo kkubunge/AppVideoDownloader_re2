@@ -34,6 +34,7 @@ import com.aiutil.videodownloader.util.Format
 @Composable
 fun DownloadHistoryDialog(
     entries: List<DownloadHistoryEntry>,
+    onRescan: () -> Unit = {},
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -68,7 +69,10 @@ fun DownloadHistoryDialog(
             TextButton(onClick = onConfirm) { Text("다시 받기") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("취소") }
+            Row {
+                TextButton(onClick = onRescan) { Text("새로 스캔") }
+                TextButton(onClick = onDismiss) { Text("취소") }
+            }
         },
     )
 }

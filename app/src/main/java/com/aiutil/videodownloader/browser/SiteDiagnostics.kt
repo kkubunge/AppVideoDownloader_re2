@@ -1,0 +1,121 @@
+package com.aiutil.videodownloader.browser
+
+import com.aiutil.videodownloader.BuildConfig
+import com.aiutil.videodownloader.core.DebugLog
+import com.aiutil.videodownloader.download.HlsDownloader
+import com.aiutil.videodownloader.model.MediaKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * 영상이 감지되지 않거나 다운로드 후 재생·음성에 문제가 있을 때, 현재 열린 사이트의
+ * DOM(<video>/<iframe>/DRM), 네트워크 스니퍼 판정 이력, HLS 플레이리스트 및 첫 조각 바이트를
+ * 한 번에 점검해 [DebugLog]에 남긴다.
+ *
+ * 사용자는 시트에서 '전체 복사'만 눌러 전달하면 되므로 PC 연결 없이도 정확한 원인을 파악할 수 있다.
+ */
+object SiteDiagnostics {
+
+    suspend fun run(tab: BrowserTab?): String = withContext(Dispatchers.IO) {
+        DebugLog.log("진단", "===== 사이트 진단 시작 (빌드 ${BuildConfig.BUILD_ID}) =====")
+        if (tab == null || tab.url.isBlank()) {
+            val msg = "열려 있는 웹페이지가 없습니다. 진단할 사이트를 먼저 열어 주세요."
+            DebugLog.log("진단", msg)
+            return@withContext msg
+        }
+
+        DebugLog.log("진단", "주소: ${tab.url}")
+        DebugLog.log("진단", "제목: ${tab.title.ifBlank { "(제목 없음)" }}")
+
+        // 1) 페이지 내부 DOM / iframe / DRM / 리소스 점검
+        var drmDetected = false
+        var videoTagCount = 0
+        var iframeCount = 0
+
+        val domJson = runCatching { tab.collectDomDiagnostics() }.getOrDefault("")
+        if (domJson.isNotBlank()) {
+            runCatching {
+                val root = JSONObject(domJson)
+                val readyState = root.optString("readyState", "?")
+                val videos = root.optJSONArray("videos")
+                val iframes = root.optJSONArray("iframes")
+                val resources = root.optJSONArray("resources")
+
+                videoTagCount = videos?.length() ?: 0
+                iframeCount = iframes?.length() ?: 0
+                DebugLog.log(
+                    "진단",
+                    "문서상태=$readyState · <video>=${videoTagCount}개 · <iframe>=${iframeCount}개",
+                )
+
+                if (videos != null) {
+                    for (i in 0 until videos.length()) {
+                        val v = videos.optJSONObject(i) ?: continue
+                        val drm = v.optBoolean("drm", false)
+                        if (drm) drmDetected = true
+                        val src = v.optString("src").ifBlank { "(src 없음)" }
+                        DebugLog.log(
+                            "진단",
+                            "video#${i + 1}: 해상도=${v.optString("size")} 길이=${v.optInt("dur")}초 " +
+                                "DRM=$drm 오류=${v.optInt("err")} src=$src",
+                        )
+                    }
+                }
+
+                if (iframes != null) {
+                    for (i in 0 until iframes.length()) {
+                        DebugLog.log("진단", "iframe#${i + 1}: ${iframes.optString(i)}")
+                    }
+                }
+
+                if (resources != null && resources.length() > 0) {
+                    for (i in 0 until minOf(resources.length(), 8)) {
+                        DebugLog.log("진단", "리소스#${i + 1}: ${resources.optString(i)}")
+                    }
+                }
+            }.onFailure {
+                DebugLog.log("진단", "DOM 결과 해석 실패: ${it.message}")
+            }
+        }
+
+        if (drmDetected) {
+            DebugLog.log("진단", "주의: DRM(Widevine/EME) 암호화 플레이어가 감지되어 일반 받기가 제한됩니다.")
+        } else if (videoTagCount == 0 && iframeCount > 0) {
+            DebugLog.log("진단", "참고: 본문에 <video>가 없고 외부 iframe 플레이어가 있습니다. 재생 버튼을 먼저 눌러 보세요.")
+        }
+
+        // 2) 현재 탭에서 감지된 후보 목록 및 대표 HLS 구조 점검
+        val all = tab.detections.videos.value
+        val onScreen = tab.detections.onScreenVideos.value
+        DebugLog.log("진단", "감지목록: 전체 ${all.size}개 / 화면 ${onScreen.size}개")
+
+        val ordered = (onScreen + all).distinctBy { it.url }
+        ordered.take(5).forEachIndexed { idx, v ->
+            val prio = if (v.kind == MediaKind.HLS) "우선순위=${HlsDownloader.hlsCandidatePriority(v.url)}" else "크기=${v.sizeBytes}B"
+            DebugLog.log("진단", "후보#${idx + 1}: [${v.kind}] $prio · ${v.url}")
+        }
+
+        ordered.firstOrNull { it.kind == MediaKind.HLS }?.let { topHls ->
+            val hlsReport = HlsDownloader.inspectForDiagnostics(topHls.url, topHls.headers)
+            DebugLog.log("진단", "HLS정밀검사: $hlsReport")
+        }
+
+        // 3) 최근 스니퍼 판정 흔적
+        val traces = VideoSniffer.dumpRecentTrace().takeLast(10)
+        if (traces.isNotEmpty()) {
+            traces.forEach { DebugLog.log("진단추적", it) }
+        } else {
+            DebugLog.log("진단추적", "최근 네트워크 미디어 후보 기록 없음")
+        }
+
+        DebugLog.log("진단", "===== 사이트 진단 완료 =====")
+
+        when {
+            drmDetected -> "DRM 보호 영상이 감지되었습니다 (기록 확인)"
+            ordered.isNotEmpty() -> "진단 완료 · 후보 ${ordered.size}개 분석됨"
+            iframeCount > 0 -> "진단 완료 · iframe 플레이어 감지 (재생 후 다시 시도해 보세요)"
+            else -> "진단 완료 · 동작 기록에서 결과를 복사할 수 있습니다"
+        }
+    }
+}

@@ -15,6 +15,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -26,14 +27,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 기기에서 바로 볼 수 있는 동작 기록.
+ * 기기에서 바로 볼 수 있는 사이트 진단 및 동작 기록 시트.
  *
- * 무엇이 잘못됐는지 주고받으려면 PC 없이도 내용을 꺼낼 수 있어야 한다.
+ * 영상이 감지되지 않거나 재생·음성이 이상할 때 '현재 사이트 진단'을 누르면
+ * 페이지 구조, 네트워크 후보, HLS 플레이리스트 및 첫 조각 정보를 자동으로 조사해 기록한다.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebugLogSheet(
     lines: List<String>,
+    diagnosing: Boolean,
+    onDiagnose: () -> Unit,
     onCopy: () -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
@@ -48,14 +52,14 @@ fun DebugLogSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("동작 기록 ${lines.size}줄", style = MaterialTheme.typography.titleMedium)
+            Text("사이트 진단 · 동작 기록 ${lines.size}줄", style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = onClear) { Text("지우기") }
         }
         HorizontalDivider()
 
         if (lines.isEmpty()) {
             Text(
-                text = "아직 기록이 없습니다.\n영상을 받아 본 뒤 다시 열어 주세요.",
+                text = "아직 기록이 없습니다.\n아래 '현재 사이트 진단'을 누르거나 영상을 받아 본 뒤 확인해 주세요.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(20.dp),
@@ -86,11 +90,26 @@ fun DebugLogSheet(
                 .navigationBarsPadding()
                 .padding(20.dp)
         ) {
-            Button(onClick = onCopy, modifier = Modifier.fillMaxWidth()) {
-                Text("전체 복사")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDiagnose,
+                    enabled = !diagnosing,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (diagnosing) "진단 중…" else "현재 사이트 진단")
+                }
+                Button(
+                    onClick = onCopy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("전체 복사")
+                }
             }
             Text(
-                text = "복사한 뒤 그대로 붙여 넣어 주시면 원인을 찾는 데 씁니다.",
+                text = "안 되는 사이트에서 '현재 사이트 진단' 후 '전체 복사'해 붙여 넣어 주시면 바로 원인을 분석할 수 있습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),

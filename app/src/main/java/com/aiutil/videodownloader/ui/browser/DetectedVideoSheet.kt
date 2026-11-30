@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,7 +45,8 @@ fun DetectedVideoSheet(
     allVideos: List<DetectedVideo>,
     downloadedUrls: Set<String>,
     onDownload: (DetectedVideo) -> Unit,
-    onClear: () -> Unit,
+    onRescan: () -> Unit,
+    onDiagnose: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -57,7 +60,7 @@ fun DetectedVideoSheet(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(start = 20.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -66,7 +69,21 @@ fun DetectedVideoSheet(
                 else "화면에 보이는 영상 ${onScreenVideos.size}개",
                 style = MaterialTheme.typography.titleMedium,
             )
-            TextButton(onClick = onClear) { Text("목록 비우기") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDiagnose) {
+                    Text("사이트 진단")
+                }
+                TextButton(onClick = onRescan) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .padding(end = 4.dp),
+                    )
+                    Text("새로 스캔")
+                }
+            }
         }
 
         if (onScreenVideos.isNotEmpty() && allVideos.size > onScreenVideos.size) {
@@ -91,7 +108,7 @@ fun DetectedVideoSheet(
 
         if (shown.isEmpty()) {
             Text(
-                text = "화면에 보이는 영상이 없습니다.\n영상이 보이도록 스크롤해 보세요.",
+                text = "감지된 영상이 없습니다.\n페이지에서 영상 재생을 한 번 누른 뒤 '새로 스캔'을 눌러 보세요.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(20.dp),

@@ -6,6 +6,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aiutil.videodownloader.App
+import com.aiutil.videodownloader.browser.BrowserTab
+import com.aiutil.videodownloader.browser.SiteDiagnostics
 import com.aiutil.videodownloader.data.DetectionStore
 import com.aiutil.videodownloader.download.HlsDownloader
 import com.aiutil.videodownloader.model.DetectedVideo
@@ -52,6 +54,8 @@ class BrowserViewModel : ViewModel() {
     var historyPrompt by mutableStateOf<HistoryPrompt?>(null)
         private set
     var resolving by mutableStateOf(false)
+        private set
+    var diagnosing by mutableStateOf(false)
         private set
     var toast by mutableStateOf<String?>(null)
         private set
@@ -312,6 +316,20 @@ class BrowserViewModel : ViewModel() {
 
     fun notify(message: String) {
         toast = message
+    }
+
+    /** 현재 탭의 DOM·네트워크·HLS 상태를 종합 점검해 동작 기록 시트에 띄운다. */
+    fun runSiteDiagnostics(tab: BrowserTab?) {
+        if (diagnosing) return
+        sheet = Sheet.DEBUG
+        viewModelScope.launch {
+            diagnosing = true
+            try {
+                toast = SiteDiagnostics.run(tab)
+            } finally {
+                diagnosing = false
+            }
+        }
     }
 
     fun consumeToast() {

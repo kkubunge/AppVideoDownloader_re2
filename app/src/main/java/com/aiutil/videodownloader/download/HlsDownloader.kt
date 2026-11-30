@@ -275,12 +275,16 @@ object HlsDownloader {
         val playlist = M3u8Parser.parseMedia(media.text, media.baseUrl)
         if (requireVideo) rejectIfNotVideo(playlistUrl, playlist)
 
+        val extraNotes = buildString {
+            if (playlist.discontinuityCount > 0) append(" · 불연속 ${playlist.discontinuityCount}회")
+            if (playlist.skippedAdSegments > 0) append(" · 광고제외 ${playlist.skippedAdSegments}개")
+        }
         DebugLog.log(
             "HLS",
             "조각 ${playlist.segments.size}개 · 길이 ${playlist.totalDurationSec.toInt()}초 · " +
                 "첫 조각 .${segmentExtension(playlist)} · " +
                 "초기화조각 ${if (playlist.initSegmentUrl != null) "있음(fMP4)" else "없음(TS)"} · " +
-                "암호화 ${if (playlist.segments.any { it.key != null }) "AES-128" else "없음"}",
+                "암호화 ${if (playlist.segments.any { it.key != null }) "AES-128" else "없음"}$extraNotes",
         )
 
         if (playlist.isLive) {
@@ -304,6 +308,8 @@ object HlsDownloader {
         var index = if (written == 0L) 0 else startSegment.coerceAtMost(segments.size)
 
         val keyCache = ConcurrentHashMap<String, ByteArray>()
+        val isFmp4 = playlist.initSegmentUrl != null
+        var loggedDisguiseHeader = false
         onProgress(index, segments.size, written)
 
         if (index < segments.size) {
@@ -323,14 +329,26 @@ object HlsDownloader {
                         if (queued >= segments.size) return
                         val segment = segments[queued]
                         queued++
-                        inFlight.addLast(async(Dispatchers.IO) { fetchSegment(segment, headers, keyCache) })
+                        inFlight.addLast(
+                            async(Dispatchers.IO) { fetchSegment(segment, headers, keyCache) }
+                        )
                     }
 
                     repeat(PREFETCH) { queueNext() }
 
                     while (inFlight.isNotEmpty()) {
                         coroutineContext.ensureActive()
-                        val data = inFlight.removeFirst().await()
+                        val rawData = inFlight.removeFirst().await()
+                        val data = if (isFmp4) {
+                            rawData
+                        } else {
+                            val (cleaned, stripped) = sanitizeTsSegment(rawData)
+                            if (stripped > 0 && !loggedDisguiseHeader) {
+                                loggedDisguiseHeader = true
+                                DebugLog.log("HLS", "세그먼트 위장 바이트 제거 · 첫 발견 ${stripped}바이트 정리")
+                            }
+                            cleaned
+                        }
                         out.write(data)
                         written += data.size
                         index++
@@ -343,8 +361,70 @@ object HlsDownloader {
         }
 
         DebugLog.log("HLS", "받기 끝 · ${written}바이트 기록")
-        Outcome(bytes = written, isFragmentedMp4 = playlist.initSegmentUrl != null)
+        Outcome(bytes = written, isFragmentedMp4 = isFmp4)
     }
+
+    /**
+     * TS 세그먼트 앞뒤에 붙은 이미지 위장 헤더(.jpg/.png/.gif 등)나 비정렬 쓰레기 바이트를 벗겨낸다.
+     *
+     * MPEG-TS 패킷은 188바이트 고정 크기이며 항상 0x47 동기 바이트로 시작한다.
+     * 연속된 188바이트 간격의 0x47이 확인될 때만 잘라내고, TS가 아닌 스트림(초기화 맵 없는 fMP4나
+     * 순수 ADTS 오디오 조각)은 원본 그대로 돌려보낸다.
+     *
+     * @return (정제된 바이트 배열, 제거된 총 바이트 수)
+     */
+    internal fun sanitizeTsSegment(data: ByteArray): Pair<ByteArray, Int> {
+        if (data.size < TS_PACKET_SIZE) return data to 0
+        val offset = findTsSyncOffset(data)
+        if (offset < 0) return data to 0
+
+        val alignedLen = ((data.size - offset) / TS_PACKET_SIZE) * TS_PACKET_SIZE
+        if (alignedLen <= 0) return data to 0
+        if (offset == 0 && alignedLen == data.size) return data to 0
+
+        val cleaned = data.copyOfRange(offset, offset + alignedLen)
+        return cleaned to (data.size - cleaned.size)
+    }
+
+    private fun findTsSyncOffset(data: ByteArray): Int {
+        val size = data.size
+        when {
+            size >= TS_PACKET_SIZE * 3 -> {
+                val limit = size - TS_PACKET_SIZE * 2 - 1
+                // 대부분의 위장 이미지 헤더는 앞쪽 8KB 이내에 끝나므로 앞부분을 먼저 빠르게 훑는다.
+                for (i in 0..limit) {
+                    if (data[i] == TS_SYNC_BYTE &&
+                        data[i + TS_PACKET_SIZE] == TS_SYNC_BYTE &&
+                        data[i + TS_PACKET_SIZE * 2] == TS_SYNC_BYTE
+                    ) {
+                        return i
+                    }
+                }
+                return -1
+            }
+
+            size >= TS_PACKET_SIZE * 2 -> {
+                val limit = size - TS_PACKET_SIZE - 1
+                for (i in 0..limit) {
+                    if (data[i] == TS_SYNC_BYTE && data[i + TS_PACKET_SIZE] == TS_SYNC_BYTE) {
+                        return i
+                    }
+                }
+                return -1
+            }
+
+            else -> {
+                val limit = size - TS_PACKET_SIZE
+                for (i in 0..limit) {
+                    if (data[i] == TS_SYNC_BYTE) return i
+                }
+                return -1
+            }
+        }
+    }
+
+    private const val TS_PACKET_SIZE = 188
+    private const val TS_SYNC_BYTE: Byte = 0x47
 
     /**
      * 이어받기 준비. 기록된 바이트 수까지만 남기고 잘라낸다 — 중간에 끊긴 세그먼트 조각이
@@ -385,10 +465,61 @@ object HlsDownloader {
         sequence: Long,
     ): ByteArray {
         val iv = if (ivHex != null) hexToBytes(ivHex) else sequenceToIv(sequence)
+        val secretKey = SecretKeySpec(key, "AES")
+        val ivSpec = IvParameterSpec(iv)
+
+        if (data.size % 16 == 0) {
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, ivSpec)
+            return cipher.doFinal(data)
+        }
+
+        // 암호문 앞에 16바이트 배수가 아닌 위장 시그니처가 붙은 변종 스트림 대응
+        val remainder = data.size % 16
+        val trimmed = data.copyOfRange(remainder, data.size)
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-        return cipher.doFinal(data)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, ivSpec)
+        return cipher.doFinal(trimmed)
     }
+
+    /** 사이트 진단 리포트용으로 HLS 플레이리스트와 첫 조각의 구조를 짧게 요약한다. */
+    suspend fun inspectForDiagnostics(url: String, headers: Map<String, String>): String =
+        withContext(Dispatchers.IO) {
+            try {
+                val doc = fetchPlaylist(url, headers)
+                if (M3u8Parser.isMaster(doc.text)) {
+                    val variants = M3u8Parser.parseMaster(doc.text, doc.baseUrl)
+                    val firstSummary = variants.firstOrNull()?.let { top ->
+                        runCatching {
+                            val sub = fetchPlaylist(top.url, headers)
+                            val media = M3u8Parser.parseMedia(sub.text, sub.baseUrl)
+                            "대표화질 조각=${media.segments.size}, 길이=${media.totalDurationSec.toInt()}초, " +
+                                "불연속=${media.discontinuityCount}, 광고제외=${media.skippedAdSegments}, " +
+                                "컨테이너=${if (media.initSegmentUrl != null) "fMP4" else "TS"}"
+                        }.getOrDefault("하위 플레이리스트 조회 실패")
+                    } ?: "화질 없음"
+                    "마스터 플레이리스트 · 화질 ${variants.size}개 " +
+                        "(오디오분리=${variants.any { it.audioUrl != null }}) · $firstSummary"
+                } else {
+                    val media = M3u8Parser.parseMedia(doc.text, doc.baseUrl)
+                    val firstSeg = media.segments.firstOrNull()
+                    val headHex = firstSeg?.let { seg ->
+                        runCatching {
+                            val raw = fetchSegment(seg, headers, ConcurrentHashMap())
+                            val (_, stripped) = sanitizeTsSegment(raw)
+                            val hex = raw.take(12).joinToString(" ") { "%02X".format(it) }
+                            "첫조각크기=${raw.size}B, 앞12B=[$hex], 위장바이트=${stripped}B"
+                        }.getOrElse { "첫조각확인실패(${it.message})" }
+                    } ?: "세그먼트 없음"
+                    "미디어 플레이리스트 · 조각=${media.segments.size}, 길이=${media.totalDurationSec.toInt()}초, " +
+                        "확장자=.${segmentExtension(media)}, 컨테이너=${if (media.initSegmentUrl != null) "fMP4" else "TS"}, " +
+                        "암호화=${firstSeg?.key?.method ?: "없음"}, 불연속=${media.discontinuityCount}, " +
+                        "광고제외=${media.skippedAdSegments} · $headHex"
+                }
+            } catch (t: Throwable) {
+                "플레이리스트 진단 실패: ${t.message}"
+            }
+        }
 
     /** IV가 명시되지 않으면 미디어 시퀀스 번호를 16바이트 빅엔디안으로 쓴다(RFC 8216). */
     private fun sequenceToIv(sequence: Long): ByteArray {

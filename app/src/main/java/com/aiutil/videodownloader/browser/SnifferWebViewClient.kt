@@ -54,6 +54,12 @@ class SnifferWebViewClient(
         onNavigate(url, view.canGoBack())
     }
 
+    override fun onPageCommitVisible(view: WebView, url: String) {
+        super.onPageCommitVisible(view, url)
+        // 광고나 부가 리소스 때문에 onPageFinished가 늦어져도 스캐너와 XHR/fetch 후킹이 먼저 돌게 한다.
+        view.evaluateJavascript(VideoJsBridge.SCANNER_JS, null)
+    }
+
     override fun onPageFinished(view: WebView, url: String) {
         super.onPageFinished(view, url)
         currentUrl = url
@@ -86,19 +92,44 @@ class SnifferWebViewClient(
     ): WebResourceResponse? {
         if (request.method.equals("GET", ignoreCase = true)) {
             val url = request.url.toString()
+            val rawHeaders = request.requestHeaders.orEmpty()
+            val isLikelyMediaFetch = isMediaRequestHeaders(rawHeaders)
             val headers = buildMap<String, String> {
                 // 브라우저 헤더를 통째로 물려주면 안 된다. Accept가 text/html이면
                 // 조각 대신 HTML을 돌려주는 CDN이 있고, Accept-Encoding을 직접 넘기면
                 // OkHttp가 압축을 풀어 주지 않아 파일이 깨진다.
-                request.requestHeaders?.forEach { (k, v) ->
+                rawHeaders.forEach { (k, v) ->
                     if (k.lowercase() in FORWARDED_HEADERS) put(k, v)
                 }
                 putAll(downloadHeaders(url))
             }
-            VideoSniffer.offer(scope, detections, url, headers, currentUrl, currentTitle)
+            VideoSniffer.offer(
+                scope = scope,
+                store = detections,
+                url = url,
+                requestHeaders = headers,
+                pageUrl = currentUrl,
+                pageTitle = currentTitle,
+                isLikelyMediaFetch = isLikelyMediaFetch,
+            )
         }
         // 응답은 건드리지 않는다. 관찰만 한다.
         return null
+    }
+
+    /** 확장자가 없는 난독화 주소라도 <video> 태그나 미디어 요청임을 드러내는 브라우저 헤더를 확인한다. */
+    private fun isMediaRequestHeaders(headers: Map<String, String>): Boolean {
+        for ((k, v) in headers) {
+            when (k.lowercase()) {
+                "sec-fetch-dest" -> if (v.equals("video", true) || v.equals("audio", true)) return true
+                "range" -> if (v.startsWith("bytes=", ignoreCase = true)) return true
+                "accept" -> {
+                    val lower = v.lowercase()
+                    if (lower.startsWith("video/") || "mpegurl" in lower) return true
+                }
+            }
+        }
+        return false
     }
 
     private companion object {

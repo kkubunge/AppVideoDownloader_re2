@@ -203,9 +203,12 @@ fun BrowserScreen(
                 viewModel.sheet = null
                 viewModel.onDownloadRequested(it, onScreen + detected)
             },
-            onClear = {
-                activeTab?.detections?.clear()
-                viewModel.sheet = null
+            onRescan = {
+                activeTab?.rescanVideos()
+                viewModel.notify("목록을 비우고 현재 페이지를 다시 스캔합니다")
+            },
+            onDiagnose = {
+                viewModel.runSiteDiagnostics(activeTab)
             },
             onDismiss = { viewModel.sheet = null },
         )
@@ -239,9 +242,11 @@ fun BrowserScreen(
 
         BrowserViewModel.Sheet.DEBUG -> DebugLogSheet(
             lines = debugLines,
+            diagnosing = viewModel.diagnosing,
+            onDiagnose = { viewModel.runSiteDiagnostics(activeTab) },
             onCopy = {
                 Clip.copy(context, DebugLog.dump(), label = "동작 기록")
-                viewModel.notify("기록을 복사했습니다")
+                viewModel.notify("진단 및 동작 기록을 복사했습니다")
             },
             onClear = { DebugLog.clear() },
             onDismiss = { viewModel.sheet = null },
@@ -262,6 +267,12 @@ fun BrowserScreen(
     viewModel.historyPrompt?.let { prompt ->
         DownloadHistoryDialog(
             entries = prompt.entries,
+            onRescan = {
+                viewModel.dismissHistoryPrompt()
+                activeTab?.rescanVideos()
+                viewModel.sheet = BrowserViewModel.Sheet.DETECTED
+                viewModel.notify("목록을 비우고 현재 페이지를 다시 스캔합니다")
+            },
             onConfirm = viewModel::confirmHistoryDownload,
             onDismiss = viewModel::dismissHistoryPrompt,
         )
@@ -272,6 +283,16 @@ fun BrowserScreen(
             plan = plan,
             selectedIndex = viewModel.selectedVariantIndex,
             onSelectVariant = viewModel::selectVariant,
+            onShowList = {
+                viewModel.dismissPlan()
+                viewModel.sheet = BrowserViewModel.Sheet.DETECTED
+            },
+            onRescan = {
+                viewModel.dismissPlan()
+                activeTab?.rescanVideos()
+                viewModel.sheet = BrowserViewModel.Sheet.DETECTED
+                viewModel.notify("목록을 비우고 현재 페이지를 다시 스캔합니다")
+            },
             onConfirm = viewModel::confirmDownload,
             onDismiss = viewModel::dismissPlan,
         )
@@ -420,11 +441,19 @@ private fun AddressBar(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("찾은 영상 목록") },
-                        enabled = detectedCount > 0,
+                        text = { Text("찾은 영상 목록 (${detectedCount})") },
                         onClick = {
                             menuOpen = false
                             viewModel.sheet = BrowserViewModel.Sheet.DETECTED
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("영상 다시 스캔") },
+                        enabled = activeTab?.url?.isNotBlank() == true,
+                        onClick = {
+                            menuOpen = false
+                            activeTab?.rescanVideos()
+                            viewModel.notify("목록을 비우고 현재 페이지를 다시 스캔합니다")
                         },
                     )
                     DropdownMenuItem(
@@ -449,7 +478,15 @@ private fun AddressBar(
                     HorizontalDivider()
 
                     DropdownMenuItem(
-                        text = { Text("동작 기록 (디버그)") },
+                        text = { Text("현재 사이트 진단") },
+                        enabled = activeTab?.url?.isNotBlank() == true,
+                        onClick = {
+                            menuOpen = false
+                            viewModel.runSiteDiagnostics(activeTab)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("사이트 진단 · 동작 기록") },
                         onClick = {
                             menuOpen = false
                             viewModel.sheet = BrowserViewModel.Sheet.DEBUG

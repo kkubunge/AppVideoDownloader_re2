@@ -103,4 +103,40 @@ class M3u8ParserTest {
         assertNull(parsed.initSegmentUrl)
         assertEquals(2, parsed.segments.size)
     }
+
+    @Test
+    fun `parseMedia removes short foreign ad discontinuity section while keeping main segments`() {
+        val baseUrl = "https://jpxm3u8.com/20261127/93c4df6925c962d7/index.m3u8"
+        val sb = StringBuilder()
+        sb.appendLine("#EXTM3U")
+        sb.appendLine("#EXT-X-VERSION:3")
+        sb.appendLine("#EXT-X-KEY:METHOD=AES-128,URI=\"enc.key\"")
+        // 본편 전반부 10개 (50초)
+        for (i in 1..10) {
+            sb.appendLine("#EXTINF:5.0,")
+            sb.appendLine("seg_%03d.jpg".format(i))
+        }
+        // 다른 경로·비암호화로 끼어든 10초짜리 광고 2개
+        sb.appendLine("#EXT-X-DISCONTINUITY")
+        sb.appendLine("#EXT-X-KEY:METHOD=NONE")
+        sb.appendLine("#EXTINF:5.0,")
+        sb.appendLine("https://ads.example.org/promo/ad_1.ts")
+        sb.appendLine("#EXTINF:5.0,")
+        sb.appendLine("https://ads.example.org/promo/ad_2.ts")
+        // 본편 후반부 10개 (50초, 총 본편 100초)
+        sb.appendLine("#EXT-X-DISCONTINUITY")
+        sb.appendLine("#EXT-X-KEY:METHOD=AES-128,URI=\"enc.key\"")
+        for (i in 11..20) {
+            sb.appendLine("#EXTINF:5.0,")
+            sb.appendLine("seg_%03d.jpg".format(i))
+        }
+        sb.appendLine("#EXT-X-ENDLIST")
+
+        val parsed = M3u8Parser.parseMedia(sb.toString(), baseUrl)
+        assertEquals(2, parsed.discontinuityCount)
+        assertEquals(2, parsed.skippedAdSegments)
+        assertEquals(20, parsed.segments.size)
+        assertEquals(100.0, parsed.totalDurationSec, 0.001)
+        assertTrue(parsed.segments.all { it.url.endsWith(".jpg") })
+    }
 }

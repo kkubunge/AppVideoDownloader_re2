@@ -10,9 +10,8 @@ import org.json.JSONObject
 /**
  * 페이지 안에서 돌아가는 스캐너가 보내는 결과를 받는 창구.
  *
- * 네트워크 가로채기만으로는 "지금 화면에 보이는 영상"을 알 수 없다. 피드를 스크롤하면
- * 지나간 영상의 스트림까지 전부 잡히기 때문이다. 그래서 DOM 쪽에서 뷰포트 안에 있는
- * <video>만 따로 골라 알려 준다.
+ * 네트워크 가로채기만으로는 "지금 화면에 보이는 영상"을 알 수 없고, 확장자 없이 XHR/fetch로만
+ * 불려 오는 위장 플레이리스트도 놓칠 수 있다. DOM 스캐너와 fetch/XHR 관찰기를 함께 돌린다.
  */
 class VideoJsBridge(
     private val scope: CoroutineScope,
@@ -40,6 +39,30 @@ class VideoJsBridge(
             )
         } catch (t: Throwable) {
             Log.w(TAG, "화면 스캔 결과 처리 실패", t)
+        }
+    }
+
+    @JavascriptInterface
+    fun onHookedUrl(url: String, kindHint: String) {
+        try {
+            if (url.isBlank() || url.startsWith("blob:") || url.startsWith("data:")) return
+            val info = pageInfo()
+            val hdrs = headers()
+            if (kindHint == "extm3u") {
+                VideoSniffer.offerConfirmedHls(detections, url, hdrs, info.url, info.title)
+            } else {
+                VideoSniffer.offerFromDom(
+                    scope = scope,
+                    store = detections,
+                    url = url,
+                    headers = hdrs,
+                    pageUrl = info.url,
+                    pageTitle = info.title,
+                    isLikelyMediaFetch = true,
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "JS 후킹 주소 처리 실패", t)
         }
     }
 
@@ -73,10 +96,10 @@ class VideoJsBridge(
         private const val VISIBLE_RATIO = "0.5"
 
         /**
-         * 페이지 로드가 끝나면 주입한다.
+         * 페이지 로드가 시작/완료되면 주입한다.
          *
-         * 스크롤·재생·크기 변경 때마다 다시 훑고, 동적으로 플레이어를 꽂는 사이트를 위해
-         * 주기적으로도 확인한다.
+         * 스크롤·재생·크기 변경 때마다 다시 훑고, XHR/fetch로 오가는 위장 플레이리스트(#EXTM3U)도
+         * 본문 앞머리로 직접 잡아낸다.
          */
         val SCANNER_JS = """
         (function () {
@@ -86,37 +109,103 @@ class VideoJsBridge(
           var bridge = window.${NAME};
           if (!bridge) return;
 
-          // 뒤로 갔을 때 보던 자리로 돌아가게 한다. 직접 관리하겠다고 선언해 놓고
-          // 제대로 되돌리지 않는 사이트가 있어, 브라우저에 맡기도록 되돌린다.
           try {
             if ('scrollRestoration' in history) history.scrollRestoration = 'auto';
           } catch (e) { }
 
-          function absolute(u) {
-            try { return new URL(u, document.baseURI).href; } catch (e) { return u; }
+          function absolute(u, base) {
+            try { return new URL(u, base || document.baseURI).href; } catch (e) { return u; }
           }
 
-          // blob:/data: 는 메모리 상의 스트림이라 직접 받을 수 없다.
           function usable(u) {
             return !!u && u.indexOf('blob:') !== 0 && u.indexOf('data:') !== 0;
           }
 
-          function srcsOf(v) {
+          function looksMediaUrl(u) {
+            if (!usable(u)) return false;
+            var s = u.toLowerCase();
+            if (s.indexOf('.ts') > 0 || s.indexOf('.m4s') > 0 || s.indexOf('.vtt') > 0) return false;
+            return s.indexOf('.m3u8') > 0 || s.indexOf('.mp4') > 0 || s.indexOf('.m4v') > 0 ||
+              s.indexOf('.webm') > 0 || s.indexOf('/hls/') > 0 || s.indexOf('/vod/') > 0 ||
+              s.indexOf('manifest') > 0 || s.indexOf('playlist') > 0 || s.indexOf('mime=video') > 0;
+          }
+
+          // XHR / fetch에서 확장자 없이 내려오는 #EXTM3U 플레이리스트를 직접 포착한다.
+          try {
+            var origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function (method, url) {
+              try {
+                this.__vdlUrl = absolute(String(url || ''));
+                this.addEventListener('load', function () {
+                  try {
+                    var finalUrl = this.responseURL || this.__vdlUrl || '';
+                    if (!usable(finalUrl)) return;
+                    if (this.responseType === '' || this.responseType === 'text') {
+                      var txt = this.responseText;
+                      if (txt && txt.slice(0, 64).indexOf('#EXTM3U') >= 0) {
+                        bridge.onHookedUrl(finalUrl, 'extm3u');
+                        return;
+                      }
+                    }
+                    if (looksMediaUrl(finalUrl)) bridge.onHookedUrl(finalUrl, 'media');
+                  } catch (e) { }
+                });
+              } catch (e) { }
+              return origOpen.apply(this, arguments);
+            };
+          } catch (e) { }
+
+          try {
+            if (window.fetch) {
+              var origFetch = window.fetch;
+              window.fetch = function (input, init) {
+                var reqUrl = '';
+                try {
+                  reqUrl = typeof input === 'string' ? absolute(input) : (input && input.url ? input.url : '');
+                } catch (e) { }
+                return origFetch.apply(this, arguments).then(function (resp) {
+                  try {
+                    var finalUrl = (resp && resp.url) ? resp.url : reqUrl;
+                    if (usable(finalUrl)) {
+                      var ct = (resp.headers && resp.headers.get('content-type') || '').toLowerCase();
+                      if (ct.indexOf('mpegurl') >= 0) {
+                        bridge.onHookedUrl(finalUrl, 'extm3u');
+                      } else if (looksMediaUrl(finalUrl)) {
+                        bridge.onHookedUrl(finalUrl, 'media');
+                      } else if (ct.indexOf('text/') >= 0 || ct.indexOf('octet-stream') >= 0 || ct === '') {
+                        var cl = parseInt(resp.headers && resp.headers.get('content-length') || '0', 10);
+                        if (!cl || cl < 524288) {
+                          resp.clone().text().then(function (t) {
+                            if (t && t.slice(0, 64).indexOf('#EXTM3U') >= 0) {
+                              bridge.onHookedUrl(finalUrl, 'extm3u');
+                            }
+                          }).catch(function () { });
+                        }
+                      }
+                    }
+                  } catch (e) { }
+                  return resp;
+                });
+              };
+            }
+          } catch (e) { }
+
+          function srcsOf(v, base) {
             var out = [];
-            if (usable(v.currentSrc)) out.push(absolute(v.currentSrc));
-            var attr = v.getAttribute('src');
-            if (usable(attr)) out.push(absolute(attr));
+            if (usable(v.currentSrc)) out.push(absolute(v.currentSrc, base));
+            var attrs = ['src', 'data-src', 'data-video', 'data-mp4', 'data-hls', 'data-url'];
+            for (var a = 0; a < attrs.length; a++) {
+              var val = v.getAttribute(attrs[a]);
+              if (usable(val)) out.push(absolute(val, base));
+            }
             var sources = v.querySelectorAll('source');
             for (var i = 0; i < sources.length; i++) {
-              var s = sources[i].getAttribute('src');
-              if (usable(s)) out.push(absolute(s));
+              var s = sources[i].getAttribute('src') || sources[i].getAttribute('data-src');
+              if (usable(s)) out.push(absolute(s, base));
             }
             return out;
           }
 
-          // 피드는 재생을 누르기 전까지 <video>를 만들지 않고 썸네일만 보여 준다.
-          // 그래서 썸네일 이미지도 '화면에 있는 영상'으로 센다. 썸네일 주소에는
-          // 스트림과 같은 미디어 번호가 들어 있어 짝짓는 데도 쓸 수 있다.
           function thumbnailLike(src) {
             if (!src) return false;
             var s = src.toLowerCase();
@@ -126,12 +215,6 @@ class VideoJsBridge(
             return s.indexOf('thumb') >= 0 && s.indexOf('video') >= 0;
           }
 
-          /**
-           * 이 영상이 속한 글의 고유 주소를 찾는다.
-           *
-           * 피드에서는 주소창이 늘 피드 주소라, 그걸 저장하면 나중에 '원본 페이지
-           * 열기'가 피드로 가 버리고 같은 영상인지 가려내지도 못한다.
-           */
           function nearestLink(el) {
             var node = el;
             for (var depth = 0; node && depth < 8; depth++) {
@@ -151,7 +234,6 @@ class VideoJsBridge(
             return '';
           }
 
-          // 요소가 뷰포트와 겹치는 비율.
           function visibleRatio(el) {
             var r = el.getBoundingClientRect();
             if (r.width <= 0 || r.height <= 0) return 0;
@@ -168,38 +250,60 @@ class VideoJsBridge(
           var lastKey = '';
           var seq = 0;
 
-          function scan() {
+          function collectDocs() {
+            var docs = [{ doc: document, win: window, frameEl: null }];
+            var frames = document.querySelectorAll('iframe');
+            for (var f = 0; f < frames.length; f++) {
+              try {
+                if (frames[f].contentDocument && frames[f].contentWindow) {
+                  docs.push({ doc: frames[f].contentDocument, win: frames[f].contentWindow, frameEl: frames[f] });
+                }
+              } catch (e) { }
+            }
+            return docs;
+          }
+
+          function scan(forceChanged) {
             var all = [];
             var items = [];
             var visibleCount = 0;
+            var docs = collectDocs();
 
-            var videos = document.querySelectorAll('video');
-            for (var i = 0; i < videos.length; i++) {
-              var v = videos[i];
+            for (var d = 0; d < docs.length; d++) {
+              var curDoc = docs[d].doc;
+              var frameEl = docs[d].frameEl;
+              var base = curDoc.baseURI || document.baseURI;
+              var videos = curDoc.querySelectorAll('video');
 
-              // src가 blob이면 주소로는 영상을 구분할 수 없다. 요소마다 번호를 붙여
-              // '보이는 영상이 바뀌었다'는 사실만이라도 정확히 알 수 있게 한다.
-              if (!v.__vdlId) { seq++; v.__vdlId = 'v' + seq; }
+              for (var i = 0; i < videos.length; i++) {
+                var v = videos[i];
+                if (!v.__vdlId) { seq++; v.__vdlId = 'v' + seq; }
 
-              var srcs = srcsOf(v);
-              for (var j = 0; j < srcs.length; j++) all.push(srcs[j]);
+                var srcs = srcsOf(v, base);
+                for (var j = 0; j < srcs.length; j++) all.push(srcs[j]);
 
-              var ratio = visibleRatio(v);
-              if (ratio >= ${VISIBLE_RATIO}) {
-                visibleCount++;
-                items.push({
-                  id: v.__vdlId,
-                  r: ratio,
-                  s: srcs,
-                  // 썸네일 주소에는 보통 스트림과 같은 미디어 번호가 들어 있다.
-                  p: usable(v.poster) ? absolute(v.poster) : '',
-                  l: nearestLink(v)
-                });
+                var ratio = frameEl ? visibleRatio(frameEl) : visibleRatio(v);
+                if (ratio >= ${VISIBLE_RATIO}) {
+                  visibleCount++;
+                  items.push({
+                    id: v.__vdlId,
+                    r: ratio,
+                    s: srcs,
+                    p: usable(v.poster) ? absolute(v.poster, base) : '',
+                    l: frameEl ? nearestLink(frameEl) : nearestLink(v)
+                  });
+                }
+              }
+
+              var extra = curDoc.querySelectorAll(
+                'source[type*="video"], source[type*="mpegurl"], a[href*=".mp4"], a[href*=".m3u8"]'
+              );
+              for (var k = 0; k < extra.length; k++) {
+                var u = extra[k].getAttribute('src') || extra[k].getAttribute('href');
+                if (usable(u)) all.push(absolute(u, base));
               }
             }
 
-            // 아직 <video>가 만들어지지 않은 영상은 썸네일로 잡는다.
-            // 프로필 사진 같은 작은 이미지는 건너뛴다.
             var images = document.querySelectorAll('img');
             for (var t = 0; t < images.length; t++) {
               var im = images[t];
@@ -222,24 +326,13 @@ class VideoJsBridge(
               }
             }
 
-            // 많이 보이는 것부터 앞에 둔다. 앱은 이 순서를 그대로 목록에 쓴다.
             items.sort(function (a, b) { return b.r - a.r; });
 
-            // 항목별로 따로 보낸다. 하나로 뭉치면 어느 글의 영상인지 알 수 없어
-            // 엉뚱한 글 주소가 붙는다.
             var payload = [];
             var key = '';
             for (var n = 0; n < items.length; n++) {
               payload.push({ s: items[n].s, p: items[n].p, l: items[n].l });
               key += items[n].id + '|';
-            }
-
-            var extra = document.querySelectorAll(
-              'source[type*="video"], source[type*="mpegurl"], a[href*=".mp4"], a[href*=".m3u8"]'
-            );
-            for (var k = 0; k < extra.length; k++) {
-              var u = extra[k].getAttribute('src') || extra[k].getAttribute('href');
-              if (usable(u)) all.push(absolute(u));
             }
 
             var metas = document.querySelectorAll(
@@ -250,9 +343,7 @@ class VideoJsBridge(
               if (usable(mu)) all.push(absolute(mu));
             }
 
-            // 요소 번호로 키를 만든다. 주소가 blob이라 전부 빈 문자열이어도
-            // 보이는 영상이 바뀌면 키는 반드시 바뀐다.
-            var changed = key !== lastKey;
+            var changed = !!forceChanged || (key !== lastKey);
             lastKey = key;
 
             bridge.onScan(JSON.stringify({
@@ -263,19 +354,112 @@ class VideoJsBridge(
             }));
           }
 
+          // 목록을 지운 뒤에도 이미 로드된 HLS/MP4 네트워크 엔트리와 인라인 스크립트를 다시 건져 올린다.
+          window.__vdlForceRescan = function () {
+            lastKey = '';
+            try {
+              var docs = collectDocs();
+              for (var d = 0; d < docs.length; d++) {
+                var w = docs[d].win;
+                if (w.performance && w.performance.getEntriesByType) {
+                  var entries = w.performance.getEntriesByType('resource') || [];
+                  for (var e = entries.length - 1; e >= 0; e--) {
+                    var name = entries[e].name || '';
+                    var initType = (entries[e].initiatorType || '').toLowerCase();
+                    if (looksMediaUrl(name) || initType === 'video' || initType === 'audio') {
+                      bridge.onHookedUrl(name, 'media');
+                    }
+                  }
+                }
+              }
+              // 인라인 스크립트 안에 박힌 m3u8 / mp4 URL도 추출한다.
+              var scripts = document.querySelectorAll('script');
+              var re = /https?:\/\/[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?/gi;
+              var found = 0;
+              for (var si = 0; si < scripts.length && found < 20; si++) {
+                var st = scripts[si].textContent || '';
+                if (!st || (st.indexOf('m3u8') < 0 && st.indexOf('mp4') < 0)) continue;
+                var norm = st.split('\\/').join('/');
+                var matches = norm.match(re) || [];
+                for (var x = 0; x < matches.length && found < 20; x++) {
+                  bridge.onHookedUrl(matches[x], 'media');
+                  found++;
+                }
+              }
+            } catch (err) { }
+            scan(true);
+          };
+
           var pending = false;
           function schedule() {
             if (pending) return;
             pending = true;
-            setTimeout(function () { pending = false; scan(); }, 300);
+            setTimeout(function () { pending = false; scan(false); }, 300);
           }
 
-          scan();
+          scan(false);
           window.addEventListener('scroll', schedule, true);
           window.addEventListener('resize', schedule, true);
           document.addEventListener('play', schedule, true);
           document.addEventListener('loadedmetadata', schedule, true);
-          setInterval(scan, 2000);
+          setInterval(function () { scan(false); }, 2000);
+        })();
+        """.trimIndent()
+
+        /** 목록을 초기화한 직후 강제 재탐색을 실행한다. */
+        val FORCE_RESCAN_JS = """
+        (function () {
+          if (window.__vdlForceRescan) {
+            window.__vdlForceRescan();
+          }
+        })();
+        """.trimIndent()
+
+        /** 현재 페이지의 DOM·iframe·DRM·네트워크 미디어 상태를 진단용 JSON 문자열로 뽑아낸다. */
+        val DIAGNOSE_PAGE_JS = """
+        (function () {
+          try {
+            var vids = [];
+            var vNodes = document.querySelectorAll('video');
+            for (var i = 0; i < vNodes.length && i < 10; i++) {
+              var v = vNodes[i];
+              vids.push({
+                src: (v.currentSrc || v.getAttribute('src') || '').slice(0, 180),
+                size: (v.videoWidth || 0) + 'x' + (v.videoHeight || 0),
+                dur: isFinite(v.duration) ? Math.round(v.duration) : -1,
+                drm: !!v.mediaKeys,
+                err: v.error ? v.error.code : 0
+              });
+            }
+            var frames = [];
+            var fNodes = document.querySelectorAll('iframe');
+            for (var f = 0; f < fNodes.length && f < 10; f++) {
+              var fsrc = fNodes[f].getAttribute('src') || '';
+              if (fsrc) frames.push(fsrc.slice(0, 160));
+            }
+            var res = [];
+            if (window.performance && window.performance.getEntriesByType) {
+              var entries = window.performance.getEntriesByType('resource') || [];
+              for (var e = entries.length - 1; e >= 0 && res.length < 15; e--) {
+                var n = entries[e].name || '';
+                var t = (entries[e].initiatorType || '').toLowerCase();
+                var nl = n.toLowerCase();
+                if (t === 'video' || t === 'audio' || t === 'xmlhttprequest' || t === 'fetch' ||
+                    nl.indexOf('m3u8') >= 0 || nl.indexOf('mp4') >= 0 || nl.indexOf('video') >= 0 ||
+                    nl.indexOf('hls') >= 0 || nl.indexOf('stream') >= 0 || nl.indexOf('play') >= 0) {
+                  res.push(t + ': ' + n.slice(0, 150));
+                }
+              }
+            }
+            return JSON.stringify({
+              readyState: document.readyState || '',
+              videos: vids,
+              iframes: frames,
+              resources: res
+            });
+          } catch (err) {
+            return JSON.stringify({ error: String(err) });
+          }
         })();
         """.trimIndent()
     }

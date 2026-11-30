@@ -16,6 +16,8 @@ object M3u8Parser {
         val durationSec: Double,
         val key: KeyInfo?,
         val sequence: Long,
+        /** #EXT-X-DISCONTINUITY를 지날 때마다 증가하는 구간 번호. */
+        val discontinuitySection: Int = 0,
     )
 
     data class MediaPlaylist(
@@ -24,6 +26,10 @@ object M3u8Parser {
         val totalDurationSec: Double,
         /** #EXT-X-ENDLIST가 없으면 라이브. 끝이 없으므로 통째로 받을 수 없다. */
         val isLive: Boolean,
+        /** 플레이리스트 내 #EXT-X-DISCONTINUITY 등장 횟수. */
+        val discontinuityCount: Int = 0,
+        /** 본편과 경로·키가 다른 짧은 불연속 끼어들기 광고로 판별해 제외한 조각 수. */
+        val skippedAdSegments: Int = 0,
     )
 
     fun isMaster(text: String): Boolean = text.contains("#EXT-X-STREAM-INF")
@@ -90,7 +96,7 @@ object M3u8Parser {
     }
 
     fun parseMedia(text: String, baseUrl: String): MediaPlaylist {
-        val segments = mutableListOf<Segment>()
+        val rawSegments = mutableListOf<Segment>()
         var currentKey: KeyInfo? = null
         var pendingDuration = 0.0
         var initSegment: String? = null
@@ -98,6 +104,8 @@ object M3u8Parser {
             .firstOrNull { it.startsWith("#EXT-X-MEDIA-SEQUENCE:") }
             ?.substringAfter(':')?.trim()?.toLongOrNull() ?: 0L
         var isLive = true
+        var section = 0
+        var discontinuities = 0
 
         for (raw in text.lines()) {
             val line = raw.trim()
@@ -119,16 +127,23 @@ object M3u8Parser {
                     parseAttributes(line.substringAfter(':'))["URI"]
                         ?.let { initSegment = resolve(baseUrl, it) }
 
+                line.startsWith("#EXT-X-DISCONTINUITY") &&
+                    !line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE") -> {
+                    discontinuities++
+                    if (rawSegments.isNotEmpty()) section++
+                }
+
                 line == "#EXT-X-ENDLIST" -> isLive = false
 
                 line.startsWith("#") -> Unit
 
                 else -> {
-                    segments += Segment(
+                    rawSegments += Segment(
                         url = resolve(baseUrl, line),
                         durationSec = pendingDuration,
                         key = currentKey,
                         sequence = sequence,
+                        discontinuitySection = section,
                     )
                     sequence++
                     pendingDuration = 0.0
@@ -136,13 +151,63 @@ object M3u8Parser {
             }
         }
 
+        val filtered = stripInjectedAds(rawSegments, discontinuities)
+        val skippedAds = rawSegments.size - filtered.size
+
         return MediaPlaylist(
-            segments = segments,
+            segments = filtered,
             initSegmentUrl = initSegment,
-            totalDurationSec = segments.sumOf { it.durationSec },
+            totalDurationSec = filtered.sumOf { it.durationSec },
             isLive = isLive,
+            discontinuityCount = discontinuities,
+            skippedAdSegments = skippedAds,
         )
     }
+
+    /**
+     * #EXT-X-DISCONTINUITY 사이에 끼어든 외부 광고 조각을 걸러낸다.
+     *
+     * 일부 HLS 서버는 본편 조각 사이에 다른 경로·암호화 설정의 짧은 광고 구간을 끼워 넣는다.
+     * 광고 조각은 해상도(SPS/PPS)나 오디오 샘플레이트가 본편과 달라 MP4 변환 시 영상 끊김이나
+     * 음성 무음을 유발한다. 같은 경로·키를 쓰는 정상 본편 분할 구간은 절대 건드리지 않는다.
+     */
+    private fun stripInjectedAds(segments: List<Segment>, discontinuities: Int): List<Segment> {
+        if (discontinuities <= 0 || segments.size < 6) return segments
+        val totalDuration = segments.sumOf { it.durationSec }
+        if (totalDuration < MIN_MAIN_DURATION_FOR_AD_FILTER_SEC) return segments
+
+        val bySection = segments.groupBy { it.discontinuitySection }
+        if (bySection.size <= 1) return segments
+
+        fun signatureOf(seg: Segment): String {
+            val dir = seg.url.substringBefore('?').substringBeforeLast('/', "")
+            val ext = seg.url.substringBefore('?').substringAfterLast('.', "").lowercase()
+            val keyId = seg.key?.keyUrl?.substringBefore('?').orEmpty()
+            return "$dir|$ext|$keyId"
+        }
+
+        val durationBySig = HashMap<String, Double>()
+        for (seg in segments) {
+            val sig = signatureOf(seg)
+            durationBySig[sig] = (durationBySig[sig] ?: 0.0) + seg.durationSec
+        }
+
+        val (dominantSig, dominantDuration) = durationBySig.maxByOrNull { it.value } ?: return segments
+        if (dominantDuration / totalDuration < 0.75) return segments
+
+        val adSections = bySection.filter { (_, secSegments) ->
+            val secDuration = secSegments.sumOf { it.durationSec }
+            val allForeign = secSegments.all { signatureOf(it) != dominantSig }
+            allForeign && secDuration <= MAX_AD_SECTION_DURATION_SEC && secSegments.size <= MAX_AD_SECTION_SEGMENTS
+        }.keys
+
+        if (adSections.isEmpty()) return segments
+        return segments.filterNot { it.discontinuitySection in adSections }
+    }
+
+    private const val MIN_MAIN_DURATION_FOR_AD_FILTER_SEC = 60.0
+    private const val MAX_AD_SECTION_DURATION_SEC = 30.0
+    private const val MAX_AD_SECTION_SEGMENTS = 15
 
     /** `KEY=VALUE,KEY="VALUE,WITH,COMMAS"` 형태를 따옴표를 존중하며 쪼갠다. */
     private fun parseAttributes(input: String): Map<String, String> {

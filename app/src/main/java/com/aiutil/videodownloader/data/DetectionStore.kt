@@ -141,6 +141,9 @@ class DetectionStore {
     fun clear() {
         _videos.value = emptyList()
         _onScreenVideos.value = emptyList()
+        itemIndex = emptyList()
+        onScreenCount = 0
+        focusChangedAt = 0L
         inspected.clear()
     }
 
