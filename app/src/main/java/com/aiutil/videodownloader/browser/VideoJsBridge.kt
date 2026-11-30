@@ -46,6 +46,11 @@ class VideoJsBridge(
     }
 
     @JavascriptInterface
+    fun onDebug(message: String) {
+        DebugLog.log("브라우저", message.take(400))
+    }
+
+    @JavascriptInterface
     fun onHookedUrl(url: String, kindHint: String) {
         try {
             if (url.isBlank() || url.startsWith("blob:") || url.startsWith("data:")) return
@@ -340,9 +345,28 @@ class VideoJsBridge(
           // 3) XHR 가로채기 — text 및 arraybuffer 모두에서 #EXTM3U 직접 추출(.jpg 위장·POST 포함)
           try {
             var origOpen = XMLHttpRequest.prototype.open;
+            var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+            XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+              try {
+                if (!this.__vdlHdrs) this.__vdlHdrs = [];
+                this.__vdlHdrs.push(String(k) + '=' + String(v).slice(0, 24));
+              } catch (e) { }
+              return origSetHeader.apply(this, arguments);
+            };
+            var segDebugLogged = 0;
             XMLHttpRequest.prototype.open = function (method, url) {
               try {
                 this.__vdlUrl = absolute(String(url || ''));
+                this.addEventListener('load', function () {
+                  try {
+                    // 조각 요청을 브라우저가 어떻게 보냈는지(추가 헤더·자격증명·응답)를 3건만 기록한다.
+                    if (segDebugLogged < 3 && looksLikeSegment(this.__vdlUrl)) {
+                      segDebugLogged++;
+                      bridge.onDebug('브라우저조각요청 ' + this.status + ' · withCred=' + this.withCredentials +
+                        ' · 추가헤더=[' + (this.__vdlHdrs || []).join(',') + '] · ' + this.__vdlUrl.slice(-60));
+                    }
+                  } catch (e) { }
+                });
                 this.addEventListener('load', function () {
                   try {
                     var finalUrl = this.responseURL || this.__vdlUrl || '';

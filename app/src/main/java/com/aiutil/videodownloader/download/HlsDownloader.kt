@@ -535,7 +535,9 @@ object HlsDownloader {
                             val (_, stripped) = sanitizeTsSegment(raw)
                             val hex = raw.take(12).joinToString(" ") { "%02X".format(it) }
                             "첫조각크기=${raw.size}B, 앞12B=[$hex], 위장바이트=${stripped}B"
-                        }.getOrElse { "첫조각확인실패(${it.message})" }
+                        }.getOrElse {
+                            "첫조각확인실패(${it.message}) · 헤더변형시험[${probeSegmentVariants(seg.url, headers)}]"
+                        }
                     } ?: "세그먼트 없음"
                     "미디어 플레이리스트 · 조각=${media.segments.size}, 길이=${media.totalDurationSec.toInt()}초, " +
                         "확장자=.${segmentExtension(media)}, 컨테이너=${if (media.initSegmentUrl != null) "fMP4" else "TS"}, " +
@@ -546,6 +548,41 @@ object HlsDownloader {
                 "플레이리스트 진단 실패: ${t.message}"
             }
         }
+
+    /**
+     * 첫 조각이 404/403일 때, 어떤 요청 헤더 조합이 서버에서 통하는지 시험해 한 줄로 요약한다.
+     * (Referer·Origin·Cookie·User-Agent 중 무엇이 문제인지 가려내기 위한 진단 전용)
+     */
+    private fun probeSegmentVariants(segUrl: String, headers: Map<String, String>): String {
+        val host = hostOf(segUrl)
+        val rootOrigin = "https://$host"
+        fun lower(name: String) = headers.entries.firstOrNull { it.key.equals(name, true) }?.value.orEmpty()
+        val cookie = lower("Cookie")
+        val pageReferer = lower("Referer")
+        val variants = linkedMapOf<String, Map<String, String>>(
+            "현재" to headers,
+            "쿠키없음" to headers.filterKeys { !it.equals("Cookie", true) },
+            "Referer없음" to headers.filterKeys { !it.equals("Referer", true) && !it.equals("Origin", true) },
+            "Referer=미디어호스트" to headers + mapOf("Referer" to "$rootOrigin/", "Origin" to rootOrigin),
+            "Origin없음" to headers.filterKeys { !it.equals("Origin", true) },
+            "PC-UA" to headers + mapOf("User-Agent" to Http.DESKTOP_UA),
+            "XHR헤더" to headers + mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "*/*"),
+        )
+        val parts = variants.map { (label, h) ->
+            val result = runCatching {
+                Http.probeClient.newCall(Http.requestBuilder(segUrl, h).get().build()).execute().use { resp ->
+                    val len = resp.header("Content-Length") ?: "?"
+                    val type = resp.header("Content-Type")?.substringBefore(';') ?: "?"
+                    "${resp.code}/$type/${len}B"
+                }
+            }.getOrElse { "오류:${it.javaClass.simpleName}" }
+            "$label=$result"
+        }
+        val cookieNames = cookie.split(';').map { it.substringBefore('=').trim() }.filter { it.isNotEmpty() }
+        return parts.joinToString(" ; ") +
+            " ; 보낸쿠키=${cookieNames.joinToString(",").take(80).ifEmpty { "없음" }}" +
+            " ; Referer=${pageReferer.take(60)}"
+    }
 
     /** IV가 명시되지 않으면 미디어 시퀀스 번호를 16바이트 빅엔디안으로 쓴다(RFC 8216). */
     private fun sequenceToIv(sequence: Long): ByteArray {
