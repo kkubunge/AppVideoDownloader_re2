@@ -103,6 +103,8 @@ class VideoJsBridge(
 
             val hdrs = headers()
             DebugLog.log("감지", "인라인 HLS 포착($sourceHint) · ${registeredUrl.take(100)}")
+            val firstLine = m3u8Text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+            DebugLog.log("감지", "인라인 기준주소=${baseUrl.take(110)} · 첫조각줄=${firstLine?.take(110)}")
             VideoSniffer.offerConfirmedHls(
                 store = detections,
                 url = registeredUrl,
@@ -208,13 +210,71 @@ class VideoJsBridge(
             } catch (e) { return ''; }
           }
 
+          // 플레이리스트의 첫 조각 줄(주석이 아닌 첫 줄).
+          function firstEntryLine(txt) {
+            var ls = txt.split(/\r?\n/);
+            for (var i = 0; i < ls.length; i++) {
+              var l = ls[i].trim();
+              if (l && l.charAt(0) !== '#') return l;
+            }
+            return '';
+          }
+
+          // Blob 본문에는 조각 이름만 있고 실제 주소는 페이지가 따로 아는 경우가 많다.
+          // 이미 요청된 네트워크 기록에서 같은 이름의 조각을 찾아 그 폴더를 기준 주소로 삼는다.
+          function inferBaseFromNetwork(txt) {
+            try {
+              var line = firstEntryLine(txt);
+              if (!line || /^[a-z][a-z0-9+.-]*:/i.test(line)) return '';
+              var name = line.split('?')[0].split('#')[0];
+              var rel = name.indexOf('/') >= 0;
+              var entries = (window.performance && performance.getEntriesByType)
+                ? (performance.getEntriesByType('resource') || []) : [];
+              var fallback = '';
+              for (var i = entries.length - 1; i >= 0; i--) {
+                var n = entries[i].name || '';
+                if (!usable(n)) continue;
+                var clean = n.split('?')[0].split('#')[0];
+                if (clean.slice(-(name.length + 1)) === '/' + name.replace(/^\.?\//, '')) {
+                  return clean.slice(0, clean.length - name.replace(/^\.?\//, '').length);
+                }
+                if (!fallback && looksLikeSegment(n) && !rel) {
+                  var t = (entries[i].initiatorType || '').toLowerCase();
+                  if (t === 'xmlhttprequest' || t === 'fetch') {
+                    fallback = clean.slice(0, clean.lastIndexOf('/') + 1);
+                  }
+                }
+              }
+              return fallback;
+            } catch (e) { return ''; }
+          }
+
+          function needsBaseInference(txt, base) {
+            var line = firstEntryLine(txt);
+            if (!line || /^[a-z][a-z0-9+.-]*:/i.test(line)) return false;
+            return !base || base === document.baseURI;
+          }
+
           var reportedHashes = {};
-          function reportM3u8Once(txt, base, src) {
+          function reportM3u8Once(txt, base, src, attempt) {
             if (!txt || txt.indexOf('#EXTM3U') < 0) return;
-            var sig = txt.length + ':' + txt.slice(0, 120) + ':' + txt.slice(-80);
+            var finalBase = base || document.baseURI;
+            var inferred = false;
+            if (needsBaseInference(txt, finalBase)) {
+              var guess = inferBaseFromNetwork(txt);
+              if (guess) {
+                finalBase = guess;
+                inferred = true;
+              } else if ((attempt || 0) < 6) {
+                // 조각 요청이 아직 일어나지 않았을 수 있어 잠시 뒤 다시 찾아본다.
+                setTimeout(function () { reportM3u8Once(txt, base, src, (attempt || 0) + 1); }, 1000);
+                return;
+              }
+            }
+            var sig = txt.length + ':' + txt.slice(0, 120) + ':' + txt.slice(-80) + '@' + finalBase;
             if (reportedHashes[sig]) return;
             reportedHashes[sig] = 1;
-            bridge.onInlineM3u8(txt, base || document.baseURI, src);
+            bridge.onInlineM3u8(txt, finalBase, inferred ? (src + '+기준추정') : src);
           }
 
           // 1) new Blob(["#EXTM3U..."]) 가로채기 — 암호화된 매니페스트를 JS가 복호화해 넘기는 순간 포착
