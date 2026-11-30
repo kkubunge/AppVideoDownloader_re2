@@ -1,5 +1,7 @@
 package com.aiutil.videodownloader.core
 
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -20,7 +22,14 @@ object Http {
 
     /** 다운로드는 길게 걸리므로 callTimeout은 두지 않고 읽기 타임아웃만 건다. */
     val client: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            // 병렬 HLS 조각 및 MP4 분할 다운로드를 막지 않도록 호스트당 동시 요청 상향을 둔다.
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

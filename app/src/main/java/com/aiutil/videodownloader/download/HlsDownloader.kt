@@ -29,7 +29,9 @@ import kotlin.coroutines.coroutineContext
 object HlsDownloader {
 
     /** 동시에 받아둘 세그먼트 수. 너무 키우면 메모리만 먹고 속도 이득이 적다. */
-    private const val PREFETCH = 3
+    /** 한 번에 병렬로 내려받을 조각 수. 너무 많으면 429 차단이 날 수 있어 8개로 균형을 맞춘다. */
+    private const val PREFETCH = 8
+    private const val IO_BUFFER_SIZE = 256 * 1024
 
     sealed interface Resolved {
         /** 마스터 플레이리스트 — 화질을 골라야 한다. [durationSec]은 화질과 무관하게 같다. */
@@ -313,7 +315,7 @@ object HlsDownloader {
         onProgress(index, segments.size, written)
 
         if (index < segments.size) {
-            FileOutputStream(target, written > 0).use { out ->
+            java.io.BufferedOutputStream(FileOutputStream(target, written > 0), IO_BUFFER_SIZE).use { out ->
                 // fMP4는 초기화 세그먼트가 맨 앞에 와야 재생된다.
                 if (written == 0L && playlist.initSegmentUrl != null) {
                     val init = fetchBytes(playlist.initSegmentUrl, headers)
