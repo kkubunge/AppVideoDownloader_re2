@@ -22,6 +22,14 @@ class SettingsStore(context: Context) {
     private val _wifiOnly = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, false))
     val wifiOnly: StateFlow<Boolean> = _wifiOnly.asStateFlow()
 
+    private val _autoCheckUpdateOnLaunch =
+        MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_UPDATE, true))
+    val autoCheckUpdateOnLaunch: StateFlow<Boolean> = _autoCheckUpdateOnLaunch.asStateFlow()
+
+    private val _skippedUpdateVersionCode =
+        MutableStateFlow(prefs.getInt(KEY_SKIPPED_UPDATE_VERSION_CODE, 0))
+    val skippedUpdateVersionCode: StateFlow<Int> = _skippedUpdateVersionCode.asStateFlow()
+
     @Volatile
     private var onMeteredHandler: (() -> Unit)? = null
     private var networkRegistered = false
@@ -32,6 +40,16 @@ class SettingsStore(context: Context) {
         if (enabled && !isUnmeteredConnected()) {
             onMeteredHandler?.invoke()
         }
+    }
+
+    fun setAutoCheckUpdateOnLaunch(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, enabled).apply()
+        _autoCheckUpdateOnLaunch.value = enabled
+    }
+
+    fun setSkippedUpdateVersionCode(versionCode: Int) {
+        prefs.edit().putInt(KEY_SKIPPED_UPDATE_VERSION_CODE, versionCode).apply()
+        _skippedUpdateVersionCode.value = versionCode
     }
 
     /** Wi-Fi 또는 비과금 유선/무선 네트워크에 연결되어 있는지 확인한다. */
@@ -78,5 +96,7 @@ class SettingsStore(context: Context) {
 
     private companion object {
         const val KEY_WIFI_ONLY = "wifi_only"
+        const val KEY_AUTO_CHECK_UPDATE = "auto_check_update_on_launch"
+        const val KEY_SKIPPED_UPDATE_VERSION_CODE = "skipped_update_version_code"
     }
 }

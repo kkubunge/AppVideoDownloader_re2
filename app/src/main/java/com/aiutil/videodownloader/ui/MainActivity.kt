@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import com.aiutil.videodownloader.App
 import com.aiutil.videodownloader.browser.TabManager
 import com.aiutil.videodownloader.ui.browser.BrowserViewModel
 import com.aiutil.videodownloader.ui.theme.VideoDownloaderTheme
@@ -47,6 +48,12 @@ class MainActivity : ComponentActivity() {
                 AppRoot(viewModel = viewModel, tabManager = tabManager)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 사용자가 '출처를 알 수 없는 앱 설치' 권한을 허용하고 돌아오면 즉시 설치 창을 띄운다.
+        App.updater.resumePendingInstallIfPermitted()
     }
 
     override fun onNewIntent(intent: Intent) {

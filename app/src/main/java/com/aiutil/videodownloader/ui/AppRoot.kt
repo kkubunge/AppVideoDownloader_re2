@@ -2,6 +2,7 @@ package com.aiutil.videodownloader.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -40,14 +42,18 @@ import com.aiutil.videodownloader.browser.TabManager
 import com.aiutil.videodownloader.model.DetectedVideo
 import com.aiutil.videodownloader.ui.browser.BrowserScreen
 import com.aiutil.videodownloader.ui.browser.BrowserViewModel
+import com.aiutil.videodownloader.ui.components.UpdateBannerCard
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.aiutil.videodownloader.ui.downloads.DownloadsScreen
 import com.aiutil.videodownloader.ui.library.LibraryScreen
+import com.aiutil.videodownloader.ui.settings.SettingsScreen
+import com.aiutil.videodownloader.update.UpdateUiState
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     BROWSER("브라우저", Icons.Default.Public),
     DOWNLOADS("다운로드", Icons.Default.Download),
     LIBRARY("보관함", Icons.Default.VideoLibrary),
+    SETTINGS("설정", Icons.Default.Settings),
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -58,6 +64,9 @@ fun AppRoot(viewModel: BrowserViewModel, tabManager: TabManager) {
     val snackbarHostState = remember { SnackbarHostState() }
     val items by App.store.items.collectAsStateWithLifecycle()
     val activeCount = items.count { it.status.isActive }
+    val updateState by App.updater.state.collectAsStateWithLifecycle()
+    val skippedVersionCode by App.settings.skippedUpdateVersionCode.collectAsStateWithLifecycle()
+    val hasAvailableUpdate = updateState is UpdateUiState.UpdateAvailable
 
     // 받기 버튼은 하단 막대에 둔다. 페이지 위에 떠 있으면 내용을 가린다.
     val activeTab = tabManager.activeTab
@@ -116,6 +125,10 @@ fun AppRoot(viewModel: BrowserViewModel, tabManager: TabManager) {
                                     BadgedBox(badge = { Badge { Text("$activeCount") } }) {
                                         Icon(tab.icon, contentDescription = tab.label)
                                     }
+                                } else if (tab == Tab.SETTINGS && hasAvailableUpdate) {
+                                    BadgedBox(badge = { Badge() }) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
                                 } else {
                                     Icon(tab.icon, contentDescription = tab.label)
                                 }
@@ -150,32 +163,54 @@ fun AppRoot(viewModel: BrowserViewModel, tabManager: TabManager) {
             }
         },
     ) { innerPadding ->
-        Box(
+        Column(
             Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            when (Tab.entries[selected]) {
-                Tab.BROWSER -> BrowserScreen(viewModel, tabManager, Modifier.fillMaxSize())
-
-                Tab.DOWNLOADS -> DownloadsScreen(
-                    onOpenLink = openLink,
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                Tab.LIBRARY -> LibraryScreen(
-                    onOpenLink = openLink,
-                    modifier = Modifier.fillMaxSize(),
+            if (Tab.entries[selected] != Tab.SETTINGS) {
+                UpdateBannerCard(
+                    updateState = updateState,
+                    skippedVersionCode = skippedVersionCode,
+                    onStartUpdate = { info -> App.updater.startDownloadAndInstall(info) },
+                    onRetryInstall = { info, path -> App.updater.triggerInstallAgain(info, path) },
+                    onOpenPermissionSettings = { App.updater.openUnknownSourcesSettings(context) },
+                    onSkipVersion = { code -> App.settings.setSkippedUpdateVersionCode(code) },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
 
-            // 기본 위치(화면 아래)는 방금 누른 '받기' 버튼을 덮는다. 위쪽에 띄운다.
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .weight(1f)
+            ) {
+                when (Tab.entries[selected]) {
+                    Tab.BROWSER -> BrowserScreen(viewModel, tabManager, Modifier.fillMaxSize())
+
+                    Tab.DOWNLOADS -> DownloadsScreen(
+                        onOpenLink = openLink,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+
+                    Tab.LIBRARY -> LibraryScreen(
+                        onOpenLink = openLink,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+
+                    Tab.SETTINGS -> SettingsScreen(
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                // 기본 위치(화면 아래)는 방금 누른 '받기' 버튼을 덮는다. 위쪽에 띄운다.
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
         }
     }
 }

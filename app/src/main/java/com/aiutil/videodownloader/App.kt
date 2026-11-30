@@ -8,6 +8,7 @@ import com.aiutil.videodownloader.data.SettingsStore
 import com.aiutil.videodownloader.data.TabStateStore
 import com.aiutil.videodownloader.download.DownloadManagerCore
 import com.aiutil.videodownloader.download.Notifications
+import com.aiutil.videodownloader.update.AppUpdater
 
 class App : Application() {
 
@@ -20,11 +21,16 @@ class App : Application() {
         tabs = TabStateStore(this)
         settings = SettingsStore(this)
         downloads = DownloadManagerCore(this, store, history)
+        updater = AppUpdater(applicationContext)
         Notifications.createChannels(this)
         settings.observeNetwork { downloads.pauseAllForWifi() }
 
         // 지난 실행이 비정상 종료됐다면 "진행 중"으로 멈춰 있는 항목이 남는다.
         store.reconcileOnStartup()
+
+        if (settings.autoCheckUpdateOnLaunch.value) {
+            updater.checkForUpdate(silentIfUpToDate = true)
+        }
     }
 
     companion object {
@@ -47,6 +53,9 @@ class App : Application() {
             private set
 
         lateinit var downloads: DownloadManagerCore
+            private set
+
+        lateinit var updater: AppUpdater
             private set
     }
 }

@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: 소스 체크아웃
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
 
       - name: JDK 17 준비
         uses: actions/setup-java@v4
@@ -72,12 +74,22 @@ jobs:
           gradle-version: '8.9'
 
       - name: testAndAssembleDebug
+        id: build_apk
         shell: bash
         run: |
           set -o pipefail
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
           gradle testDebugUnitTest assembleDebug --stacktrace --no-daemon \
-            -PbuildId="${GITHUB_SHA:0:7}" \
-            -PversionCode="${GITHUB_RUN_NUMBER}" 2>&1 | tee build-output.txt
+            -PversionCode="${VERSION_CODE}" \
+            -PversionName="${VERSION_NAME}" \
+            -PbuildId="${SHORT_SHA}" 2>&1 | tee build-output.txt
 
       - name: APK 업로드
         if: success()
@@ -89,29 +101,60 @@ jobs:
           retention-days: 30
 
       # 아티팩트는 받으려면 로그인이 필요하고 zip으로 묶여 나온다.
-      # 폰에서 바로 설치할 수 있도록 latest 릴리스에 APK를 그대로 올려 둔다.
-      - name: latest 릴리스 갱신
-        if: success() && github.event_name == 'push'
+      # 폰에서 바로 설치하고 인앱 업데이트할 수 있도록 latest 릴리스에 APK와 version.json을 올려 둔다.
+      - name: latest 릴리스 및 인앱 업데이트 메타데이터(version.json) 갱신
+        if: success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_CODE: ${{ steps.build_apk.outputs.version_code }}
+          VERSION_NAME: ${{ steps.build_apk.outputs.version_name }}
+          SHORT_SHA: ${{ steps.build_apk.outputs.short_sha }}
         run: |
           set -e
           cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" VideoDownloader-debug.apk
+          TARGET_SHA="$(git rev-parse HEAD)"
+
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          apk_size = os.path.getsize("VideoDownloader-debug.apk")
+          try:
+              recent_commits = subprocess.check_output(
+                  ["git", "log", "-n", "5", "--pretty=format:• %s (%h)", "--grep=\\[skip ci\\]", "--invert-grep"],
+                  text=True,
+              ).strip()
+          except Exception:
+              recent_commits = ""
+
+          kst = datetime.timezone(datetime.timedelta(hours=9))
+          now_kst = datetime.datetime.now(kst).strftime("%Y-%m-%d %H:%M KST")
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          meta = {
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "buildId": os.environ["SHORT_SHA"],
+              "publishedAt": now_kst,
+              "apkSizeBytes": apk_size,
+              "releaseNotes": recent_commits or "최신 빌드 업데이트",
+              "apkUrl": f"https://github.com/{repo}/releases/download/latest/VideoDownloader-debug.apk",
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(meta, f, ensure_ascii=False, indent=2)
+          PY
 
           # 매번 덮어쓰기 위해 기존 릴리스와 태그를 지우고 새로 만든다.
           gh release delete latest --yes --cleanup-tag 2>/dev/null || true
 
-          gh release create latest VideoDownloader-debug.apk \
-            --title "최신 디버그 빌드" \
-            --target "${GITHUB_SHA}" \
+          gh release create latest VideoDownloader-debug.apk version.json \
+            --title "VideoDownloader v${VERSION_NAME} (빌드 #${VERSION_CODE})" \
+            --target "${TARGET_SHA}" \
             --latest \
-            --notes "master 최신 커밋(\`${GITHUB_SHA:0:7}\`)으로 만든 디버그 APK입니다.
+            --notes "최신 커밋(\`${SHORT_SHA}\`)으로 빌드된 **VideoDownloader v${VERSION_NAME}** APK입니다.
 
-          아래 \`VideoDownloader-debug.apk\`를 눌러 받은 뒤 설치하세요.
-          설치하려면 기기에서 '출처를 알 수 없는 앱 설치'를 허용해야 합니다.
-
-          디버그 키로 서명된 테스트용 빌드이며, Play 스토어 배포본이 아닙니다."
+          - **최초 설치 시**: 아래 \`VideoDownloader-debug.apk\`를 내려받아 설치하세요.
+          - **기존 설치 사용자**: 매번 브라우저에서 새로 받을 필요 없이 **앱 내 [바로 업데이트] 버튼**으로 기존 북마크와 이력을 유지한 채 바로 업데이트할 수 있습니다."
 
       # 실패 원인을 저장소에 남긴다. [skip ci]로 재실행 루프를 막는다.
       - name: 실패 로그 커밋
