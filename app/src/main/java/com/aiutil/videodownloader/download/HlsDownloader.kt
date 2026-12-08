@@ -209,20 +209,11 @@ object HlsDownloader {
         startAudioBytes: Long = 0L,
         onProgress: (segmentIndex: Int, segmentCount: Int, bytes: Long) -> Unit,
         onAudioProgress: (segmentIndex: Int, segmentCount: Int, bytes: Long) -> Unit = { _, _, _ -> },
+        onAudioReady: ((File) -> Unit)? = null,
     ): Outcome = withContext(Dispatchers.IO) {
-        val video = downloadTrack(
-            playlistUrl = playlistUrl,
-            headers = headers,
-            target = target,
-            startSegment = startSegment,
-            startBytes = startBytes,
-            onProgress = onProgress,
-        )
-
-        // 영상과 소리를 따로 보내는 스트림이면 소리도 받아 둔다. 나중에 하나로 합친다.
-        val audioFile = audioUrl?.let { url ->
+        suspend fun fetchSeparateAudio(url: String): File? {
             val file = File(target.parentFile, "${target.nameWithoutExtension}.audio")
-            try {
+            return try {
                 DebugLog.log("HLS", "소리 트랙 받기 시작 (조각 ${startAudioSegment}부터)")
                 downloadTrack(
                     playlistUrl = url,
@@ -235,6 +226,7 @@ object HlsDownloader {
                     onProgress = onAudioProgress,
                 )
                 DebugLog.log("HLS", "소리 트랙 ${file.length()}바이트")
+                onAudioReady?.invoke(file)
                 file
             } catch (ce: CancellationException) {
                 // 일시정지/취소 시에는 파일을 보존하고 상위로 전파해야 이어받기가 동작한다.
@@ -245,6 +237,25 @@ object HlsDownloader {
                 file.delete()
                 null
             }
+        }
+
+        // 분리 오디오가 있고 처음부터 받는 경우 오디오를 먼저 받아 영상 다운로드와 동시에 AI 자막 생성이 돌게 한다.
+        val downloadAudioFirst = audioUrl != null && startSegment == 0 && onAudioReady != null
+        val earlyAudioFile = if (downloadAudioFirst) fetchSeparateAudio(audioUrl!!) else null
+
+        val video = downloadTrack(
+            playlistUrl = playlistUrl,
+            headers = headers,
+            target = target,
+            startSegment = startSegment,
+            startBytes = startBytes,
+            onProgress = onProgress,
+        )
+
+        val audioFile = if (downloadAudioFirst) {
+            earlyAudioFile
+        } else {
+            audioUrl?.let { fetchSeparateAudio(it) }
         }
 
         Outcome(

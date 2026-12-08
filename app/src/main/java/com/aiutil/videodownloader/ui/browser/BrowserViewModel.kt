@@ -177,6 +177,7 @@ class BrowserViewModel : ViewModel() {
             source = plan.source,
             // 영상과 소리가 따로 오는 스트림이면 소리 주소도 함께 넘긴다.
             audioUrl = chosen.variant.audioUrl,
+            subtitleUrl = chosen.variant.subtitleUrl,
         )
     }
 
@@ -305,6 +306,7 @@ class BrowserViewModel : ViewModel() {
         kind: MediaKind,
         source: DetectedVideo,
         audioUrl: String? = null,
+        subtitleUrl: String? = null,
     ) {
         App.downloads.enqueue(
             url = url,
@@ -313,6 +315,7 @@ class BrowserViewModel : ViewModel() {
             headers = source.headers,
             pageUrl = source.pageUrl,
             audioUrl = audioUrl,
+            subtitleUrl = subtitleUrl,
         )
         toast = if (App.settings.wifiOnly.value && !App.settings.isUnmeteredConnected()) {
             "Wi-Fi 연결 대기 중 · Wi-Fi에 연결되면 이어받기하세요"

@@ -43,6 +43,8 @@ object M3u8Parser {
      */
     fun parseMaster(text: String, baseUrl: String): List<HlsVariant> {
         val audioByGroup = parseAudioRenditions(text, baseUrl)
+        val subtitleByGroup = parseSubtitleRenditions(text, baseUrl)
+        val fallbackSub = subtitleByGroup.values.firstOrNull()
         val variants = mutableListOf<HlsVariant>()
         val lines = text.lines()
         var i = 0
@@ -55,6 +57,7 @@ object M3u8Parser {
                     val (w, h) = attrs["RESOLUTION"]?.split('x')
                         ?.let { (it.getOrNull(0)?.toIntOrNull() ?: 0) to (it.getOrNull(1)?.toIntOrNull() ?: 0) }
                         ?: (0 to 0)
+                    val subInfo = attrs["SUBTITLES"]?.let { subtitleByGroup[it] } ?: fallbackSub
                     variants += HlsVariant(
                         url = resolve(baseUrl, uri.trim()),
                         bandwidth = attrs["BANDWIDTH"]?.toLongOrNull() ?: 0L,
@@ -62,12 +65,52 @@ object M3u8Parser {
                         height = h,
                         codecs = attrs["CODECS"],
                         audioUrl = attrs["AUDIO"]?.let { audioByGroup[it] },
+                        subtitleUrl = subInfo?.url,
+                        subtitleLang = subInfo?.lang,
                     )
                 }
             }
             i++
         }
         return variants.distinctBy { it.url }.sortedByDescending { it.bandwidth }
+    }
+
+    private data class SubtitleRendition(val url: String, val lang: String?, val priority: Int)
+
+    /** 자막 그룹 이름 → 대표 자막 트랙. 한국어 > 일본어/중국어/영어 > 기본 순으로 선택한다. */
+    private fun parseSubtitleRenditions(text: String, baseUrl: String): Map<String, SubtitleRendition> {
+        val bestByGroup = HashMap<String, SubtitleRendition>()
+
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (!line.startsWith("#EXT-X-MEDIA:")) continue
+
+            val attrs = parseAttributes(line.substringAfter(':'))
+            if (!attrs["TYPE"].equals("SUBTITLES", ignoreCase = true)) continue
+
+            val group = attrs["GROUP-ID"] ?: continue
+            val uri = attrs["URI"] ?: continue
+            val lang = attrs["LANGUAGE"]?.trim()?.lowercase()?.substringBefore('-')
+            val isDefault = attrs["DEFAULT"].equals("YES", ignoreCase = true)
+
+            val priority = when (lang) {
+                "ko" -> 0
+                "ja" -> 1
+                "zh", "yue" -> 2
+                "en" -> 3
+                else -> if (isDefault) 4 else 5
+            }
+
+            val existing = bestByGroup[group]
+            if (existing == null || priority < existing.priority) {
+                bestByGroup[group] = SubtitleRendition(
+                    url = resolve(baseUrl, uri),
+                    lang = lang,
+                    priority = priority,
+                )
+            }
+        }
+        return bestByGroup
     }
 
     /** 그룹 이름 → 소리 플레이리스트 주소. 기본으로 표시된 것을 우선한다. */

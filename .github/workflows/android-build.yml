@@ -73,6 +73,22 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: sherpa-onnx AAR 캐시
+        uses: actions/cache@v4
+        with:
+          path: app/libs/sherpa-onnx-2.0.3.aar
+          key: sherpa-onnx-aar-2.0.3
+
+      - name: sherpa-onnx AAR 다운로드
+        shell: bash
+        run: |
+          if [ ! -f app/libs/sherpa-onnx-2.0.3.aar ]; then
+            mkdir -p app/libs
+            curl -fSL -o app/libs/sherpa-onnx-2.0.3.aar.tmp \
+              https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
+            mv app/libs/sherpa-onnx-2.0.3.aar.tmp app/libs/sherpa-onnx-2.0.3.aar
+          fi
+
       - name: testAndAssembleDebug
         id: build_apk
         shell: bash

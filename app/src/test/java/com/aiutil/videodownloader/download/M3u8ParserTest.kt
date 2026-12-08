@@ -177,4 +177,21 @@ class M3u8ParserTest {
         assertEquals(2, media.segments.size)
         assertEquals(inlineKeyUri, media.segments[0].key?.keyUrl)
     }
+
+    @Test
+    fun `parseMaster links subtitle rendition to variants`() {
+        val baseUrl = "https://cdn.example.com/hls/master.m3u8"
+        val playlist = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Japanese",LANGUAGE="ja",DEFAULT=YES,URI="sub_ja.m3u8"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Spanish",LANGUAGE="es",DEFAULT=NO,URI="sub_es.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,SUBTITLES="subs"
+            720p/index.m3u8
+        """.trimIndent()
+
+        val variants = M3u8Parser.parseMaster(playlist, baseUrl)
+        assertEquals(1, variants.size)
+        assertEquals("https://cdn.example.com/hls/sub_ja.m3u8", variants[0].subtitleUrl)
+        assertEquals("ja", variants[0].subtitleLang)
+    }
 }

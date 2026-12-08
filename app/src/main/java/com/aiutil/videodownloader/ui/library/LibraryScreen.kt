@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aiutil.videodownloader.App
 import com.aiutil.videodownloader.model.DownloadItem
 import com.aiutil.videodownloader.model.DownloadStatus
+import com.aiutil.videodownloader.model.TranslateStatus
 import com.aiutil.videodownloader.ui.components.VideoThumbnail
 import com.aiutil.videodownloader.ui.downloads.EmptyMessage
 import com.aiutil.videodownloader.util.Clip
@@ -252,6 +253,28 @@ private fun LibraryRow(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
+
+                if (item.translateStatus != TranslateStatus.NONE) {
+                    val trColor = when (item.translateStatus) {
+                        TranslateStatus.COMPLETED -> MaterialTheme.colorScheme.primary
+                        TranslateStatus.FAILED -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(
+                        text = item.translateMessage ?: when (item.translateStatus) {
+                            TranslateStatus.QUEUED -> "AI 자막 대기 중…"
+                            TranslateStatus.PREPARING_MODEL -> "AI 모델 준비 중…"
+                            TranslateStatus.RUNNING -> "AI 자막 생성 중 ${(item.translateProgress * 100).toInt()}%"
+                            TranslateStatus.COMPLETED -> "한국어 자막 완료"
+                            TranslateStatus.SKIPPED -> "자막 스킵됨"
+                            TranslateStatus.FAILED -> "자막 생성 실패"
+                            TranslateStatus.NONE -> ""
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = trColor,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
 
             // 선택 중에는 개별 메뉴를 숨긴다. 두 조작이 겹치면 헷갈린다.
@@ -261,6 +284,13 @@ private fun LibraryRow(
                         Icon(Icons.Default.MoreVert, contentDescription = "더보기")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("AI 한국어 자막 생성") },
+                            onClick = {
+                                menuOpen = false
+                                App.translator.enqueueOrFinalize(item, force = true)
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("공유") },
                             onClick = {

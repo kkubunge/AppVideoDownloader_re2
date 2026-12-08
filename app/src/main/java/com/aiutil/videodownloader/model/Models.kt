@@ -16,6 +16,10 @@ enum class DownloadStatus {
 @Serializable
 enum class DownloadPhase { VIDEO, AUDIO, REMUXING }
 
+/** 다운로드된 영상의 백그라운드 AI 자막 생성 상태. */
+@Serializable
+enum class TranslateStatus { NONE, QUEUED, PREPARING_MODEL, RUNNING, COMPLETED, SKIPPED, FAILED }
+
 /** 브라우저가 가로챈, 아직 다운로드하지 않은 후보 영상. */
 data class DetectedVideo(
     val url: String,
@@ -41,6 +45,9 @@ data class HlsVariant(
     val codecs: String? = null,
     /** 소리가 따로 오는 스트림이면 그 주소. 영상과 함께 받아 합쳐야 한다. */
     val audioUrl: String? = null,
+    /** 마스터 플레이리스트에 자막 트랙이 선언된 경우 그 주소. */
+    val subtitleUrl: String? = null,
+    val subtitleLang: String? = null,
 ) {
     val label: String
         get() = when {
@@ -114,6 +121,11 @@ data class DownloadItem(
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null,
+    val subtitleUrl: String? = null,
+    val subtitleOutputUri: String? = null,
+    val translateStatus: TranslateStatus = TranslateStatus.NONE,
+    val translateProgress: Float = 0f,
+    val translateMessage: String? = null,
 ) {
     /** 0f~1f. 전체 크기를 모르면 -1f(불확정). */
     val progress: Float

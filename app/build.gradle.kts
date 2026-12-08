@@ -21,6 +21,10 @@ android {
         versionCode = ciVersionCode
         versionName = ciVersionName
 
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
         // CI가 -PbuildId=<커밋 해시>로 넘겨준다. 설치된 것이 어느 빌드인지
         // 앱 안에서 바로 확인할 수 있어야 "고쳤는데 그대로"를 가려낼 수 있다.
         buildConfigField("String", "BUILD_ID", "\"$buildId\"")
@@ -76,6 +80,20 @@ android {
 }
 
 dependencies {
+    val sherpaAar = file("libs/sherpa-onnx-2.0.3.aar")
+    if (!sherpaAar.exists() || sherpaAar.length() < 1_000_000L) {
+        sherpaAar.parentFile?.mkdirs()
+        val tmpAar = file("libs/sherpa-onnx-2.0.3.aar.tmp")
+        val aarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar"
+        println("sherpa-onnx AAR 다운로드 중: $aarUrl")
+        java.net.URI(aarUrl).toURL().openStream().use { input ->
+            tmpAar.outputStream().use { output -> input.copyTo(output) }
+        }
+        if (sherpaAar.exists()) sherpaAar.delete()
+        tmpAar.renameTo(sherpaAar)
+    }
+
+    implementation(files("libs/sherpa-onnx-2.0.3.aar"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
@@ -89,8 +107,12 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
+    implementation("org.apache.commons:commons-compress:1.27.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

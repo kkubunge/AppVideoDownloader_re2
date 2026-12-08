@@ -57,6 +57,7 @@ class DownloadManagerCore(
         headers: Map<String, String>,
         pageUrl: String? = null,
         audioUrl: String? = null,
+        subtitleUrl: String? = null,
     ): String {
         store.findActiveByUrl(url)?.let { return it.id }
 
@@ -71,6 +72,7 @@ class DownloadManagerCore(
             headers = headers,
             pageUrl = pageUrl,
             audioUrl = audioUrl,
+            subtitleUrl = subtitleUrl,
         )
         store.add(item)
         // 받기 시작한 시점에 기록해 둔다. 중간에 실패해도 "시도한 적 있다"는 남아야 한다.
@@ -145,6 +147,10 @@ class DownloadManagerCore(
                 appContext.contentResolver.delete(Uri.parse(item.outputUri), null, null)
             }.onFailure { Log.w(TAG, "저장된 파일 삭제 실패", it) }
         }
+        App.translator.cancelFor(id)
+        if (deleteFile && item != null) {
+            MediaStoreSaver.deleteCompanionSubtitles(appContext, item.subtitleOutputUri, item.fileName)
+        }
         store.remove(id)
     }
 
@@ -161,6 +167,7 @@ class DownloadManagerCore(
         headers = item.headers,
         pageUrl = item.pageUrl,
         audioUrl = item.audioUrl,
+        subtitleUrl = item.subtitleUrl,
     )
 
     /** 여러 항목을 한 번에 지운다. 보관함의 선택 삭제가 쓴다. */
@@ -170,12 +177,16 @@ class DownloadManagerCore(
 
         store.items.value.filter { it.id in idSet }.forEach { item ->
             jobs[item.id]?.cancel()
+            App.translator.cancelFor(item.id)
             partFile(item.id).delete()
             audioPartFile(item.id).delete()
             if (deleteFile && item.outputUri != null) {
                 runCatching {
                     appContext.contentResolver.delete(Uri.parse(item.outputUri), null, null)
                 }.onFailure { Log.w(TAG, "저장된 파일 삭제 실패: ${item.fileName}", it) }
+            }
+            if (deleteFile) {
+                MediaStoreSaver.deleteCompanionSubtitles(appContext, item.subtitleOutputUri, item.fileName)
             }
         }
 
@@ -297,6 +308,9 @@ class DownloadManagerCore(
                                 )
                             }
                         },
+                        onAudioReady = { audioFile ->
+                            App.translator.startEarlyForAudio(id, audioFile, item.title)
+                        },
                     )
                     publishHls(id, part, outcome)
                 }
@@ -394,7 +408,11 @@ class DownloadManagerCore(
             fileName = fileName,
         )
         finished?.let { Notifications.showCompleted(appContext, it) }
-        PreTranslateTrigger.enqueue(appContext, saved.uri, saved.displayPath, fileName)
+        if (App.settings.autoPreTranslate.value) {
+            finished?.let { App.translator.enqueueOrFinalize(it) }
+        } else {
+            PreTranslateTrigger.enqueue(appContext, saved.uri, saved.displayPath, fileName)
+        }
     }
 
     /**

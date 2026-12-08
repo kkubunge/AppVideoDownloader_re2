@@ -1,6 +1,8 @@
 package com.aiutil.videodownloader
 
 import android.app.Application
+import com.aiutil.videodownloader.ai.DownloadTranslateManager
+import com.aiutil.videodownloader.ai.OnDeviceModelManager
 import com.aiutil.videodownloader.data.BookmarkStore
 import com.aiutil.videodownloader.data.DownloadHistoryStore
 import com.aiutil.videodownloader.data.DownloadStore
@@ -20,7 +22,9 @@ class App : Application() {
         bookmarks = BookmarkStore(this)
         tabs = TabStateStore(this)
         settings = SettingsStore(this)
+        translator = DownloadTranslateManager(this, store)
         downloads = DownloadManagerCore(this, store, history)
+        OnDeviceModelManager.refreshState(this)
         updater = AppUpdater(applicationContext)
         Notifications.createChannels(this)
         settings.observeNetwork { downloads.pauseAllForWifi() }
@@ -53,6 +57,9 @@ class App : Application() {
             private set
 
         lateinit var downloads: DownloadManagerCore
+            private set
+
+        lateinit var translator: DownloadTranslateManager
             private set
 
         lateinit var updater: AppUpdater

@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -50,13 +51,12 @@ class DownloadService : Service() {
     }
 
     private fun observeDownloads() = scope.launch {
-        App.store.items.collectLatest { items ->
+        combine(App.store.items, App.translator.activeTask) { items, task ->
+            items to task
+        }.collectLatest { (items, task) ->
             val active = items.filter { it.status.isActive }
 
-            if (active.isEmpty()) {
-                // 막 올라온 직후에는 아직 큐가 비어 보일 수 있다. 유예가 남았으면
-                // 기다렸다가 "다시 확인"한다. 예전처럼 그냥 돌아가 버리면, 유예 안에
-                // 다운로드가 끝났을 때 더 이상 갱신이 오지 않아 알림이 영영 남는다.
+            if (active.isEmpty() && task == null) {
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (elapsed < STARTUP_GRACE_MS) delay(STARTUP_GRACE_MS - elapsed)
                 stopIfIdle()
@@ -84,7 +84,9 @@ class DownloadService : Service() {
 
     /** 진행 중인 것이 없으면 알림을 걷고 서비스를 멈춘다. */
     private fun stopIfIdle(): Boolean {
-        if (App.store.items.value.any { it.status.isActive }) return false
+        if (App.store.items.value.any { it.status.isActive } || App.translator.activeTask.value != null) {
+            return false
+        }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
         return true
@@ -92,7 +94,8 @@ class DownloadService : Service() {
 
     private fun goForeground() {
         val items = App.store.items.value.filter { it.status.isActive }
-        val notification = Notifications.buildProgressNotification(this, items)
+        val task = App.translator.activeTask.value
+        val notification = Notifications.buildProgressNotification(this, items, task)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else 0

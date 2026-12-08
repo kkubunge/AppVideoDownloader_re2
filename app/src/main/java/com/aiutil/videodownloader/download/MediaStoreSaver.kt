@@ -125,4 +125,131 @@ object MediaStoreSaver {
         }
         return candidate
     }
+
+    /**
+     * 영상과 같은 폴더(`Movies/꺼벙이 다운로더`)에 `.ko.srt` 자막 파일을 생성하거나
+     * [existingUri]가 있으면 동일 파일을 덮어쓰기(점진 저장)한다.
+     */
+    fun saveOrUpdateSubtitle(
+        context: Context,
+        existingUri: Uri?,
+        baseVideoFileName: String,
+        targetLang: String,
+        srtContent: String,
+    ): Uri? {
+        if (srtContent.isBlank()) return existingUri
+        val base = baseVideoFileName.substringBeforeLast('.', baseVideoFileName).ifBlank { "subtitle" }
+        val srtFileName = "$base.$targetLang.srt"
+        val bytes = srtContent.toByteArray(Charsets.UTF_8)
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), FOLDER)
+            if (!dir.exists() && !dir.mkdirs()) return null
+            val target = File(dir, srtFileName)
+            target.writeBytes(bytes)
+            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+            return Uri.fromFile(target)
+        }
+
+        val resolver = context.contentResolver
+        if (existingUri != null) {
+            val updated = runCatching {
+                resolver.openOutputStream(existingUri, "wt")?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } != null
+            }.getOrDefault(false)
+            if (updated) return existingUri
+        }
+
+        val relativePath = "${Environment.DIRECTORY_MOVIES}/$FOLDER"
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, srtFileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/x-subrip")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: throw IOException("자막 출력 스트림 열기 실패")
+            resolver.update(uri, ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }, null, null)
+            uri
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
+
+    /**
+     * 영상 삭제 시 동반된 `.ko.srt`(및 같은 이름의 `.srt`/`.vtt`/`.ass`) 자막 파일도 함께 삭제한다.
+     */
+    fun deleteCompanionSubtitles(
+        context: Context,
+        subtitleOutputUri: String?,
+        baseVideoFileName: String,
+    ) {
+        if (!subtitleOutputUri.isNullOrBlank()) {
+            runCatching {
+                val parsed = Uri.parse(subtitleOutputUri)
+                if (parsed.scheme == "file") {
+                    parsed.path?.let { File(it).delete() }
+                } else {
+                    context.contentResolver.delete(parsed, null, null)
+                }
+            }
+        }
+
+        val base = baseVideoFileName.substringBeforeLast('.', baseVideoFileName).trim()
+        if (base.isEmpty()) return
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), FOLDER)
+            if (dir.isDirectory) {
+                dir.listFiles().orEmpty().forEach { f ->
+                    val name = f.name
+                    val ext = f.extension.lowercase()
+                    if (ext in setOf("srt", "vtt", "ass", "ssa") &&
+                        (f.nameWithoutExtension.equals(base, ignoreCase = true) ||
+                            name.startsWith("$base.", ignoreCase = true))
+                    ) {
+                        runCatching { f.delete() }
+                    }
+                }
+            }
+            return
+        }
+
+        val resolver = context.contentResolver
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val relPathPrefix = "${Environment.DIRECTORY_MOVIES}/$FOLDER%"
+        val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME)
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND " +
+            "(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} = ?)"
+        val args = arrayOf(relPathPrefix, "$base.%", "$base.srt")
+
+        runCatching {
+            resolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val subExts = setOf("srt", "vtt", "ass", "ssa")
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameCol).orEmpty()
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext in subExts) {
+                        val id = cursor.getLong(idCol)
+                        val itemUri = Uri.withAppendedPath(collection, id.toString())
+                        runCatching { resolver.delete(itemUri, null, null) }
+                    }
+                }
+            }
+        }
+    }
 }

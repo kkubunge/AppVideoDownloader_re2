@@ -30,6 +30,14 @@ class SettingsStore(context: Context) {
         MutableStateFlow(prefs.getInt(KEY_SKIPPED_UPDATE_VERSION_CODE, 0))
     val skippedUpdateVersionCode: StateFlow<Int> = _skippedUpdateVersionCode.asStateFlow()
 
+    private val _autoPreTranslate =
+        MutableStateFlow(prefs.getBoolean(KEY_AUTO_PRE_TRANSLATE, true))
+    val autoPreTranslate: StateFlow<Boolean> = _autoPreTranslate.asStateFlow()
+
+    private val _geminiApiKey =
+        MutableStateFlow(prefs.getString(KEY_GEMINI_API_KEY, "") ?: "")
+    val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
+
     @Volatile
     private var onMeteredHandler: (() -> Unit)? = null
     private var networkRegistered = false
@@ -50,6 +58,17 @@ class SettingsStore(context: Context) {
     fun setSkippedUpdateVersionCode(versionCode: Int) {
         prefs.edit().putInt(KEY_SKIPPED_UPDATE_VERSION_CODE, versionCode).apply()
         _skippedUpdateVersionCode.value = versionCode
+    }
+
+    fun setAutoPreTranslate(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_PRE_TRANSLATE, enabled).apply()
+        _autoPreTranslate.value = enabled
+    }
+
+    fun setGeminiApiKey(key: String) {
+        val clean = key.trim()
+        prefs.edit().putString(KEY_GEMINI_API_KEY, clean).apply()
+        _geminiApiKey.value = clean
     }
 
     /** Wi-Fi 또는 비과금 유선/무선 네트워크에 연결되어 있는지 확인한다. */
@@ -98,5 +117,7 @@ class SettingsStore(context: Context) {
         const val KEY_WIFI_ONLY = "wifi_only"
         const val KEY_AUTO_CHECK_UPDATE = "auto_check_update_on_launch"
         const val KEY_SKIPPED_UPDATE_VERSION_CODE = "skipped_update_version_code"
+        const val KEY_AUTO_PRE_TRANSLATE = "auto_pre_translate"
+        const val KEY_GEMINI_API_KEY = "gemini_api_key"
     }
 }

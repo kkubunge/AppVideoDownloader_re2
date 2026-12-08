@@ -17,28 +17,39 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aiutil.videodownloader.App
 import com.aiutil.videodownloader.BuildConfig
+import com.aiutil.videodownloader.ai.OnDeviceModelManager
 import com.aiutil.videodownloader.ui.components.UpdateCenterCard
 import com.aiutil.videodownloader.update.UpdateUiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -48,6 +59,11 @@ fun SettingsScreen(
     val updateState by App.updater.state.collectAsStateWithLifecycle()
     val autoCheckUpdate by App.settings.autoCheckUpdateOnLaunch.collectAsStateWithLifecycle()
     val wifiOnly by App.settings.wifiOnly.collectAsStateWithLifecycle()
+    val autoPreTranslate by App.settings.autoPreTranslate.collectAsStateWithLifecycle()
+    val geminiApiKey by App.settings.geminiApiKey.collectAsStateWithLifecycle()
+    val modelState by OnDeviceModelManager.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var showGeminiKey by remember { mutableStateOf(false) }
     var showUpdateCategory by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = showUpdateCategory) {
@@ -147,6 +163,142 @@ fun SettingsScreen(
                             onCheckedChange = { App.settings.setWifiOnly(it) },
                         )
                     }
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "AI 자동 자막 생성 (무료 온디바이스)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "다운로드 시 한국어 자막 자동 생성",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "일본어·중국어·영어 영상만 기기 내부에서 무료로 전사·번역해 .ko.srt를 저장합니다. 한국어 및 기타 언어는 자동 스킵됩니다.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = autoPreTranslate,
+                            onCheckedChange = { App.settings.setAutoPreTranslate(it) },
+                        )
+                    }
+
+                    when (val ms = modelState) {
+                        is OnDeviceModelManager.ModelState.Ready -> {
+                            val mb = ms.paths.totalSizeBytes / (1024 * 1024)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "음성인식 모델 설치됨 (${mb}MB · 무제한 무료)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch { OnDeviceModelManager.deleteModels(context) }
+                                    },
+                                ) { Text("삭제") }
+                            }
+                        }
+
+                        is OnDeviceModelManager.ModelState.Downloading -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = ms.phase,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                LinearProgressIndicator(
+                                    progress = { ms.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
+                        is OnDeviceModelManager.ModelState.Error -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "모델 오류: ${ms.message}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching { OnDeviceModelManager.ensureModelsReady(context) }
+                                        }
+                                    },
+                                ) { Text("모델 다시 받기 (~160MB)") }
+                            }
+                        }
+
+                        OnDeviceModelManager.ModelState.NotInstalled -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "모델 미설치 (첫 번역 시 자동 설치)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching { OnDeviceModelManager.ensureModelsReady(context) }
+                                        }
+                                    },
+                                ) { Text("지금 받기 (~160MB)") }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = geminiApiKey,
+                        onValueChange = { App.settings.setGeminiApiKey(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Gemini API 키 (선택 · 문맥 번역 보강용)") },
+                        placeholder = { Text("비워두면 100% 무료 온디바이스로 동작") },
+                        singleLine = true,
+                        visualTransformation = if (showGeminiKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            TextButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                Text(if (showGeminiKey) "숨김" else "보기")
+                            }
+                        },
+                    )
                 }
             }
         }

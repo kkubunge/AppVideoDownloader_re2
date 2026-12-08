@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.aiutil.videodownloader.R
+import com.aiutil.videodownloader.ai.DownloadTranslateManager
 import com.aiutil.videodownloader.model.DownloadItem
 import com.aiutil.videodownloader.model.DownloadPhase
 import com.aiutil.videodownloader.model.DownloadStatus
@@ -47,8 +48,26 @@ object Notifications {
         )
     }
 
-    /** 진행 중인 모든 다운로드를 한 줄로 요약하는 포그라운드 알림. */
-    fun buildProgressNotification(context: Context, active: List<DownloadItem>): Notification {
+    /** 진행 중인 모든 다운로드 및 AI 자막 생성을 한 줄로 요약하는 포그라운드 알림. */
+    fun buildProgressNotification(
+        context: Context,
+        active: List<DownloadItem>,
+        translateTask: DownloadTranslateManager.ActiveTaskInfo? = null,
+    ): Notification {
+        if (active.isEmpty() && translateTask != null) {
+            val pct = (translateTask.progress * 100).toInt().coerceIn(0, 100)
+            return NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("AI 한국어 자막 생성 · ${translateTask.title.take(30)}")
+                .setContentText(translateTask.message)
+                .setProgress(100, pct, translateTask.progress <= 0f)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(openAppIntent(context))
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .build()
+        }
+
         val running = active.filter { it.status == DownloadStatus.RUNNING }
         val title = when {
             active.isEmpty() -> "다운로드 정리 중"
