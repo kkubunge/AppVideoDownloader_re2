@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -86,7 +88,7 @@ dependencies {
         val tmpAar = file("libs/sherpa-onnx-2.0.3.aar.tmp")
         val aarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar"
         println("sherpa-onnx AAR 다운로드 중: $aarUrl")
-        java.net.URI(aarUrl).toURL().openStream().use { input ->
+        URI.create(aarUrl).toURL().openStream().use { input ->
             tmpAar.outputStream().use { output -> input.copyTo(output) }
         }
         if (sherpaAar.exists()) sherpaAar.delete()
