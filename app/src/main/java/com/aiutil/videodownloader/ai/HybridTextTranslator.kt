@@ -51,6 +51,7 @@ class HybridTextTranslator {
     private val cache = ConcurrentHashMap<String, String>()
     private val translatorLock = Mutex()
     private val translators = HashMap<String, Translator>()
+    private val translatorCallLocks = ConcurrentHashMap<String, Mutex>()
     private val languageIdentifier by lazy { LanguageIdentification.getClient() }
     private val mlKitLimiter = Semaphore(4)
 
@@ -173,12 +174,19 @@ class HybridTextTranslator {
             "en" -> TranslateLanguage.ENGLISH
             else -> return null
         }
-        return runCatching {
-            val translator = getOrCreateTranslator(src, TranslateLanguage.KOREAN)
-            val conditions = DownloadConditions.Builder().build()
-            translator.downloadModelIfNeeded(conditions).await()
-            translator.translate(text).await()
-        }.getOrNull()
+        val callMutex = translatorCallLocks.getOrPut("$src->ko") { Mutex() }
+        return callMutex.withLock {
+            runCatching {
+                val translator = getOrCreateTranslator(src, TranslateLanguage.KOREAN)
+                val conditions = DownloadConditions.Builder().build()
+                var downloaded = runCatching { translator.downloadModelIfNeeded(conditions).await() }.isSuccess
+                if (!downloaded) {
+                    downloaded = runCatching { translator.downloadModelIfNeeded(conditions).await() }.isSuccess
+                }
+                if (!downloaded) return@runCatching null
+                translator.translate(text).await()
+            }.getOrNull()
+        }
     }
 
     private suspend fun getOrCreateTranslator(src: String, dst: String): Translator {

@@ -3,6 +3,7 @@ package com.aiutil.videodownloader.ai
 import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaCodec
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -35,11 +36,7 @@ object StreamingAudioDecoder {
         var totalSamplesEmitted = 0L
 
         try {
-            if (filePath.isNotBlank() && File(filePath).canRead()) {
-                extractor.setDataSource(filePath)
-            } else if (uriString.isNotBlank()) {
-                extractor.setDataSource(context, Uri.parse(uriString), null)
-            } else {
+            if (!setExtractorDataSource(extractor, context, filePath, uriString)) {
                 return@withContext 0L
             }
 
@@ -71,18 +68,12 @@ object StreamingAudioDecoder {
             } else 2
             var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
-            runCatching {
-                audioFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-            }
-
-            codec = MediaCodec.createDecoderByType(mime).apply {
-                configure(audioFormat, null, null, 0)
-                start()
-            }
+            codec = createAudioDecoder(mime, audioFormat)
 
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var tryAgainAfterEos = 0
 
             // 512샘플 * 32 = 16,384샘플 (~1초) 단위로 모아 전달해 코루틴 호출 오버헤드 최소화
             val emitBatchSize = VAD_WINDOW_SAMPLES * 32
@@ -116,7 +107,17 @@ object StreamingAudioDecoder {
 
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
                 when {
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (inputDone) {
+                            tryAgainAfterEos++
+                            if (tryAgainAfterEos >= 80) {
+                                outputDone = true
+                            }
+                        }
+                    }
+
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        tryAgainAfterEos = 0
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             inputSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -130,6 +131,7 @@ object StreamingAudioDecoder {
                     }
 
                     outIdx >= 0 -> {
+                        tryAgainAfterEos = 0
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.position(bufferInfo.offset)
@@ -223,5 +225,49 @@ object StreamingAudioDecoder {
             val frac = (pos - idx).toFloat()
             mono[idx] * (1f - frac) + mono[nextIdx] * frac
         }
+    }
+
+    private fun setExtractorDataSource(
+        extractor: MediaExtractor,
+        context: Context,
+        filePath: String,
+        uriString: String,
+    ): Boolean {
+        if (filePath.isNotBlank() && File(filePath).canRead()) {
+            val ok = runCatching {
+                extractor.setDataSource(filePath)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        if (uriString.isNotBlank()) {
+            return runCatching {
+                extractor.setDataSource(context, Uri.parse(uriString), null)
+                true
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    private fun createAudioDecoder(mime: String, format: MediaFormat): MediaCodec {
+        runCatching {
+            return MediaCodec.createDecoderByType(mime).apply {
+                configure(format, null, null, 0)
+                start()
+            }
+        }
+        val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        for (info in infos) {
+            if (info.isEncoder) continue
+            if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+            val created = runCatching {
+                MediaCodec.createByCodecName(info.name).apply {
+                    configure(format, null, null, 0)
+                    start()
+                }
+            }.getOrNull()
+            if (created != null) return created
+        }
+        error("오디오 디코더($mime)를 초기화할 수 없습니다.")
     }
 }

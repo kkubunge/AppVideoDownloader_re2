@@ -88,7 +88,7 @@ object LanguageFilter {
      * 영상 앞부분 유효 발화 샘플에서 허용 언어(`ja`, `zh`, `en`)가 하나도 나오지 않으면
      * 한국어 또는 미지원 언어 영상으로 보고 조기 스킵 여부를 반환한다.
      */
-    fun shouldSkipVideoEarly(detectedLangs: List<String>, minSamples: Int = 4): Boolean {
+    fun shouldSkipVideoEarly(detectedLangs: List<String>, minSamples: Int = 8): Boolean {
         val valid = detectedLangs.map(::normalizeLangCode).filter { it.isNotEmpty() }
         if (valid.size < minSamples) return false
         return valid.none { it in ALLOWED_SOURCE_LANGS }

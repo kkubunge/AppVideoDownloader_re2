@@ -2,6 +2,7 @@ package com.aiutil.videodownloader.ai
 
 import android.content.Context
 import android.os.Environment
+import android.os.PowerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,13 +96,18 @@ object OnDeviceModelManager {
         }
 
         withContext(Dispatchers.IO) {
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideoDownloader:ModelDownload")?.apply {
+                setReferenceCounted(false)
+                runCatching { acquire(30 * 60 * 1000L) }
+            }
             try {
                 val targetDir = resolveWritableDir(context)
                 _state.value = ModelState.Downloading("음성 감지기(Silero VAD) 받는 중…", 0.02f)
 
                 val vadFile = File(targetDir, VAD_FILE)
                 if (!vadFile.exists() || vadFile.length() < 100_000L) {
-                    downloadToFile(VAD_URL, vadFile) { frac ->
+                    downloadToFileWithRetry(VAD_URL, vadFile) { frac ->
                         _state.value = ModelState.Downloading(
                             "음성 감지기(Silero VAD) 받는 중…",
                             (frac * 0.08f).coerceIn(0.01f, 0.08f),
@@ -117,7 +123,7 @@ object OnDeviceModelManager {
                     val archiveFile = File(context.cacheDir, "sense_voice_int8.tar.bz2")
                     try {
                         _state.value = ModelState.Downloading("오프라인 음성인식 모델 받는 중 (~158MB)…", 0.08f)
-                        downloadToFile(SENSE_VOICE_URL, archiveFile) { frac ->
+                        downloadToFileWithRetry(SENSE_VOICE_URL, archiveFile) { frac ->
                             val overall = 0.08f + frac * 0.77f
                             _state.value = ModelState.Downloading(
                                 "오프라인 음성인식 모델 받는 중 (${(frac * 100).toInt()}%)…",
@@ -139,6 +145,10 @@ object OnDeviceModelManager {
             } catch (t: Throwable) {
                 _state.value = ModelState.Error(t.message ?: "모델 다운로드 실패")
                 throw t
+            } finally {
+                runCatching {
+                    if (wakeLock?.isHeld == true) wakeLock.release()
+                }
             }
         }
     }
@@ -170,35 +180,56 @@ object OnDeviceModelManager {
     }
 
     private fun resolveWritableDir(context: Context): File {
-        for (dir in candidateDirs(context)) {
-            val ok = runCatching {
-                if (!dir.exists() && !dir.mkdirs()) return@runCatching false
-                val probe = File(dir, ".write_probe")
-                probe.writeText("ok")
-                probe.delete()
-                true
-            }.getOrDefault(false)
-            if (ok) return dir
-        }
-        val fallback = File(context.filesDir, "ai_models")
-        fallback.mkdirs()
-        return fallback
+        val internal = File(context.filesDir, "ai_models")
+        internal.mkdirs()
+        return internal
     }
 
-    private fun downloadToFile(url: String, target: File, onProgress: (Float) -> Unit) {
+    private fun downloadToFileWithRetry(url: String, target: File, onProgress: (Float) -> Unit) {
+        var lastError: Throwable? = null
+        val delays = longArrayOf(1_500L, 3_000L)
+        for (attempt in 0..2) {
+            try {
+                downloadToFileResumable(url, target, onProgress)
+                return
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt < delays.size) {
+                    runCatching { Thread.sleep(delays[attempt]) }
+                }
+            }
+        }
+        throw lastError ?: IOException("모델 다운로드 실패")
+    }
+
+    private fun downloadToFileResumable(url: String, target: File, onProgress: (Float) -> Unit) {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.delete()
+        val existingBytes = if (tmp.exists()) tmp.length() else 0L
 
-        val req = Request.Builder().url(url).get().build()
-        downloadClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("모델 다운로드 실패 (${resp.code})")
+        val reqBuilder = Request.Builder().url(url).get()
+        if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
+        }
+
+        downloadClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val isPartial = resp.code == 206 && existingBytes > 0L
+            if (!resp.isSuccessful && resp.code != 206) {
+                if (resp.code == 416) tmp.delete()
+                throw IOException("모델 다운로드 실패 (${resp.code})")
+            }
             val body = resp.body ?: throw IOException("응답 본문이 비어 있습니다")
-            val total = body.contentLength()
-            var copied = 0L
+            val contentLen = body.contentLength()
+            val total = if (isPartial && contentLen > 0L) existingBytes + contentLen else contentLen
+            var copied = if (isPartial) existingBytes else 0L
             val buf = ByteArray(64 * 1024)
+
+            if (!isPartial && tmp.exists()) {
+                tmp.delete()
+            }
+
             body.byteStream().use { input ->
-                FileOutputStream(tmp).use { output ->
+                FileOutputStream(tmp, isPartial).use { output ->
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break

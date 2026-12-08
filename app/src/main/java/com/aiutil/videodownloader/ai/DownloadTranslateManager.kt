@@ -2,6 +2,7 @@ package com.aiutil.videodownloader.ai
 
 import android.content.Context
 import android.net.Uri
+import android.os.PowerManager
 import android.util.Log
 import com.aiutil.videodownloader.App
 import com.aiutil.videodownloader.core.DebugLog
@@ -151,7 +152,12 @@ class DownloadTranslateManager(
             workerStarted = true
         }
         scope.launch {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
             for (req in queue) {
+                val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideoDownloader:AiSubtitle")?.apply {
+                    setReferenceCounted(false)
+                    runCatching { acquire(2 * 60 * 60 * 1000L) }
+                }
                 try {
                     processRequest(req)
                 } catch (ce: CancellationException) {
@@ -167,6 +173,9 @@ class DownloadTranslateManager(
                         )
                     }
                 } finally {
+                    runCatching {
+                        if (wakeLock?.isHeld == true) wakeLock.release()
+                    }
                     _activeTask.value = null
                 }
             }
@@ -428,16 +437,17 @@ class DownloadTranslateManager(
                 if (cleanText.isBlank()) continue
 
                 val lang = LanguageFilter.parseSenseVoiceLang(res.lang, res.text)
-                if (lang.isNotEmpty()) {
+                val substantiveLen = cleanText.count { !it.isWhitespace() }
+                if (lang.isNotEmpty() && substantiveLen >= 4) {
                     detectedLangSamples.add(lang)
                 }
 
                 if (!languageConfirmed) {
-                    if (LanguageFilter.shouldSkipVideoEarly(detectedLangSamples, minSamples = 4)) {
+                    if (LanguageFilter.shouldSkipVideoEarly(detectedLangSamples, minSamples = 8)) {
                         skippedEarly = true
                         return
                     }
-                    if (LanguageFilter.isAllowedSourceLanguage(lang)) {
+                    if (LanguageFilter.isAllowedSourceLanguage(lang) && substantiveLen >= 4) {
                         languageConfirmed = true
                     }
                 }
