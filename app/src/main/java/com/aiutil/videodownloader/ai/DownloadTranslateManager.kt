@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /**
  * 다운로드 중(HLS 분리 오디오 선행) 또는 완료 직후 무료 온디바이스 AI(Silero VAD + SenseVoice + ML Kit)로
@@ -342,11 +343,11 @@ class DownloadTranslateManager(
         val vadConfig = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = paths.vadPath,
-                threshold = 0.5f,
-                minSilenceDuration = 0.35f,
-                minSpeechDuration = 0.25f,
+                threshold = 0.25f,
+                minSilenceDuration = 0.55f,
+                minSpeechDuration = 0.15f,
                 windowSize = StreamingAudioDecoder.VAD_WINDOW_SAMPLES,
-                maxSpeechDuration = 12.0f,
+                maxSpeechDuration = 15.0f,
             ),
             sampleRate = StreamingAudioDecoder.TARGET_SAMPLE_RATE,
             numThreads = 1,
@@ -354,6 +355,8 @@ class DownloadTranslateManager(
             debug = false,
         )
 
+        val fixedLang = LanguageFilter.normalizeLangCode(App.settings.sourceLangCode.value)
+            .takeIf { it in LanguageFilter.ALLOWED_SOURCE_LANGS }
         val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
         val recognizerConfig = OfflineRecognizerConfig(
             featConfig = FeatureConfig(
@@ -363,7 +366,7 @@ class DownloadTranslateManager(
             modelConfig = OfflineModelConfig(
                 senseVoice = OfflineSenseVoiceModelConfig(
                     model = paths.senseVoiceModelPath,
-                    language = "auto",
+                    language = fixedLang ?: "auto",
                     useInverseTextNormalization = true,
                 ),
                 tokens = paths.tokensPath,
@@ -380,7 +383,9 @@ class DownloadTranslateManager(
         val pendingSegments = ArrayList<RawSpeechSegment>()
         val collectedCues = ArrayList<SubtitleCue>()
         val detectedLangSamples = ArrayList<String>()
-        var languageConfirmed = false
+        val langCounts = HashMap<String, Int>()
+        var dominantLang = fixedLang ?: ""
+        var languageConfirmed = fixedLang != null
         var skippedEarly = false
         var lastSaveTimeMs = System.currentTimeMillis()
         var lastSavedCount = 0
@@ -424,9 +429,10 @@ class DownloadTranslateManager(
                 vad.pop()
                 if (seg.samples.size < 1600) continue
 
+                val prepared = preprocessForSenseVoice(seg.samples)
                 val stream = recognizer.createStream()
                 val res = try {
-                    stream.acceptWaveform(seg.samples, StreamingAudioDecoder.TARGET_SAMPLE_RATE)
+                    stream.acceptWaveform(prepared, StreamingAudioDecoder.TARGET_SAMPLE_RATE)
                     recognizer.decode(stream)
                     recognizer.getResult(stream)
                 } finally {
@@ -436,10 +442,17 @@ class DownloadTranslateManager(
                 val cleanText = LanguageFilter.stripSenseVoiceTags(res.text)
                 if (cleanText.isBlank()) continue
 
-                val lang = LanguageFilter.parseSenseVoiceLang(res.lang, res.text)
+                val rawLang = fixedLang ?: LanguageFilter.parseSenseVoiceLang(res.lang, res.text)
                 val substantiveLen = cleanText.count { !it.isWhitespace() }
-                if (lang.isNotEmpty() && substantiveLen >= 4) {
-                    detectedLangSamples.add(lang)
+                if (fixedLang == null && rawLang.isNotEmpty() && substantiveLen >= 4) {
+                    detectedLangSamples.add(rawLang)
+                    if (LanguageFilter.isAllowedSourceLanguage(rawLang)) {
+                        val nextCount = (langCounts[rawLang] ?: 0) + 1
+                        langCounts[rawLang] = nextCount
+                        if (dominantLang.isEmpty() || nextCount >= (langCounts[dominantLang] ?: 0)) {
+                            dominantLang = rawLang
+                        }
+                    }
                 }
 
                 if (!languageConfirmed) {
@@ -447,12 +460,18 @@ class DownloadTranslateManager(
                         skippedEarly = true
                         return
                     }
-                    if (LanguageFilter.isAllowedSourceLanguage(lang) && substantiveLen >= 4) {
+                    if (LanguageFilter.isAllowedSourceLanguage(rawLang) && substantiveLen >= 4) {
                         languageConfirmed = true
                     }
                 }
 
-                if (!LanguageFilter.isAllowedSourceLanguage(lang)) continue
+                val finalLang = when {
+                    fixedLang != null -> fixedLang
+                    LanguageFilter.isAllowedSourceLanguage(rawLang) -> rawLang
+                    languageConfirmed && LanguageFilter.inferLangFromUnicode(cleanText) != "ko" ->
+                        dominantLang.ifEmpty { continue }
+                    else -> continue
+                }
 
                 val startMs = (seg.start * 1000L) / StreamingAudioDecoder.TARGET_SAMPLE_RATE
                 val durMs = (seg.samples.size * 1000L) / StreamingAudioDecoder.TARGET_SAMPLE_RATE
@@ -461,7 +480,7 @@ class DownloadTranslateManager(
                         startMs = startMs,
                         endMs = startMs + durMs.coerceAtLeast(500L),
                         text = cleanText,
-                        lang = lang,
+                        lang = finalLang,
                     )
                 )
             }
@@ -563,6 +582,25 @@ class DownloadTranslateManager(
                 translateMessage = reason,
             )
         }
+    }
+
+    private fun preprocessForSenseVoice(samples: FloatArray): FloatArray {
+        var peak = 0f
+        for (s in samples) {
+            val a = abs(s)
+            if (a > peak) peak = a
+        }
+        val gain = if (peak in 0.01f..0.35f) (0.70f / peak).coerceAtMost(4.0f) else 1.0f
+        val pad = 2560 // 160ms @ 16kHz
+        val padded = FloatArray(pad * 2 + samples.size)
+        if (gain == 1.0f) {
+            System.arraycopy(samples, 0, padded, pad, samples.size)
+        } else {
+            for (i in samples.indices) {
+                padded[pad + i] = (samples[i] * gain).coerceIn(-0.95f, 0.95f)
+            }
+        }
+        return padded
     }
 
     private fun fetchText(url: String, headers: Map<String, String>): String? = runCatching {

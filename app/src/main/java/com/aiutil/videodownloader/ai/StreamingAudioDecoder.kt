@@ -218,6 +218,15 @@ object StreamingAudioDecoder {
 
         val ratio = sampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
         val outLen = (mono.size / ratio).toInt().coerceAtLeast(1)
+        if (ratio > 1.0) {
+            return FloatArray(outLen) { i ->
+                val start = (i * ratio).toInt().coerceIn(0, mono.size - 1)
+                val end = (((i + 1) * ratio).toInt()).coerceIn(start + 1, mono.size)
+                var sum = 0f
+                for (k in start until end) sum += mono[k]
+                sum / (end - start)
+            }
+        }
         return FloatArray(outLen) { i ->
             val pos = i * ratio
             val idx = pos.toInt().coerceIn(0, mono.size - 1)

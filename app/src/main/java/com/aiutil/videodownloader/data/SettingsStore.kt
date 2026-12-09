@@ -38,6 +38,10 @@ class SettingsStore(context: Context) {
         MutableStateFlow(prefs.getString(KEY_GEMINI_API_KEY, "") ?: "")
     val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
 
+    private val _sourceLangCode =
+        MutableStateFlow(prefs.getString(KEY_SOURCE_LANG_CODE, "auto") ?: "auto")
+    val sourceLangCode: StateFlow<String> = _sourceLangCode.asStateFlow()
+
     @Volatile
     private var onMeteredHandler: (() -> Unit)? = null
     private var networkRegistered = false
@@ -69,6 +73,12 @@ class SettingsStore(context: Context) {
         val clean = key.trim()
         prefs.edit().putString(KEY_GEMINI_API_KEY, clean).apply()
         _geminiApiKey.value = clean
+    }
+
+    fun setSourceLangCode(code: String) {
+        val norm = code.trim().lowercase().ifBlank { "auto" }
+        prefs.edit().putString(KEY_SOURCE_LANG_CODE, norm).apply()
+        _sourceLangCode.value = norm
     }
 
     /** Wi-Fi 또는 비과금 유선/무선 네트워크에 연결되어 있는지 확인한다. */
@@ -119,5 +129,6 @@ class SettingsStore(context: Context) {
         const val KEY_SKIPPED_UPDATE_VERSION_CODE = "skipped_update_version_code"
         const val KEY_AUTO_PRE_TRANSLATE = "auto_pre_translate"
         const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        const val KEY_SOURCE_LANG_CODE = "source_lang_code"
     }
 }

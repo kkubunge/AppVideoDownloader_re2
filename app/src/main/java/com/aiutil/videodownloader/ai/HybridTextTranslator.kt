@@ -30,6 +30,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -139,14 +140,85 @@ class HybridTextTranslator {
                 }
             }
             if (remaining.isEmpty()) return@withContext results
-            translateWithMlKitParallel(inputs, resolvedLangs, remaining, results)
+            translateWithWebThenMlKit(inputs, resolvedLangs, remaining, results)
             return@withContext results
         }
 
-        // 2순위(기본): 완전 무료 · 무제한 Google ML Kit 온디바이스 병렬 번역
-        translateWithMlKitParallel(inputs, resolvedLangs, pendingIndices, results)
+        // 2순위(기본): 무료 구글 웹 배치 번역 우선 -> 오프라인/실패 시 ML Kit 온디바이스 병렬 번역
+        translateWithWebThenMlKit(inputs, resolvedLangs, pendingIndices, results)
         results
     }
+
+    private suspend fun translateWithWebThenMlKit(
+        inputs: List<LineInput>,
+        resolvedLangs: List<String>,
+        indices: List<Int>,
+        results: MutableList<String>,
+    ) {
+        val remaining = ArrayList<Int>()
+        for (chunk in indices.chunked(12)) {
+            val chunkTexts = chunk.map { inputs[it].text.trim() }
+            val chunkLang = chunk.firstNotNullOfOrNull { idx ->
+                resolvedLangs[idx].takeIf { LanguageFilter.isAllowedSourceLanguage(it) }
+            } ?: "auto"
+            val webTranslated = translateBatchWithWeb(chunkTexts, chunkLang)
+            if (webTranslated.size == chunkTexts.size) {
+                chunk.forEachIndexed { i, origPos ->
+                    val orig = inputs[origPos].text.trim()
+                    val tr = webTranslated[i].ifBlank { orig }
+                    cache["${resolvedLangs[origPos]}:$orig"] = tr
+                    results[origPos] = tr
+                }
+            } else {
+                remaining.addAll(chunk)
+            }
+        }
+        if (remaining.isNotEmpty()) {
+            translateWithMlKitParallel(inputs, resolvedLangs, remaining, results)
+        }
+    }
+
+    private fun translateBatchWithWeb(lines: List<String>, sourceLangCode: String): List<String> {
+        if (lines.isEmpty()) return emptyList()
+        if (lines.size == 1) {
+            val single = translateSingleWeb(lines[0], sourceLangCode)
+            return if (single != null) listOf(single) else emptyList()
+        }
+        val delimiter = "\n§§§\n"
+        val joined = lines.joinToString(delimiter)
+        val translatedJoined = translateSingleWeb(joined, sourceLangCode) ?: return emptyList()
+        val split = translatedJoined.split(Regex("""\s*§§§\s*"""))
+        return if (split.size == lines.size) split.map { it.trim() } else emptyList()
+    }
+
+    private fun translateSingleWeb(text: String, sourceLangCode: String): String? = runCatching {
+        val sl = when (LanguageFilter.normalizeLangCode(sourceLangCode)) {
+            "ja" -> "ja"
+            "zh" -> "zh-CN"
+            "en" -> "en"
+            else -> "auto"
+        }
+        val url =
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=ko&dt=t&q=${
+                URLEncoder.encode(text, "UTF-8")
+            }"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val body = resp.body?.string() ?: return@use null
+            val root = JSONArray(body)
+            val segments = root.optJSONArray(0) ?: return@use null
+            buildString {
+                for (i in 0 until segments.length()) {
+                    append(segments.optJSONArray(i)?.optString(0).orEmpty())
+                }
+            }.trim().ifBlank { null }
+        }
+    }.getOrNull()
 
     private suspend fun translateWithMlKitParallel(
         inputs: List<LineInput>,

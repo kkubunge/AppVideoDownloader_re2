@@ -40,6 +40,8 @@ class LanguageFilterTest {
         assertEquals("ja", LanguageFilter.parseSenseVoiceLang("<|ja|>", "こんにちは"))
         assertEquals("ko", LanguageFilter.parseSenseVoiceLang("", "안녕하세요 반갑습니다"))
         assertEquals("zh", LanguageFilter.parseSenseVoiceLang("<|yue|>", "你好世界"))
+        assertEquals("ja", LanguageFilter.parseSenseVoiceLang("<|ko|>", "<|ko|>おはようございます"))
+        assertEquals("en", LanguageFilter.parseSenseVoiceLang("<|ko|>", "<|ko|>Hello everyone"))
     }
 
     @Test

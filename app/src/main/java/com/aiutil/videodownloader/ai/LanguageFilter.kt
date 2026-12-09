@@ -49,18 +49,21 @@ object LanguageFilter {
      * `yue`(광둥어)는 `zh`로 정규화한다.
      */
     fun parseSenseVoiceLang(rawLang: String?, rawText: String): String {
-        val fromField = normalizeLangCode(rawLang)
-        if (fromField.isNotEmpty() && fromField != "nospeech") {
-            return fromField
+        val clean = stripSenseVoiceTags(rawText)
+        val byUnicode = inferLangFromUnicode(clean)
+        val fromField = normalizeLangCode(rawLang).takeIf { it.isNotEmpty() && it != "nospeech" }
+        val fromTag = SENSE_VOICE_LANG_REGEX.find(rawText)?.let {
+            normalizeLangCode(it.groupValues[1]).takeIf { c -> c.isNotEmpty() && c != "nospeech" }
         }
+        val modelLang = fromField ?: fromTag ?: ""
 
-        val tagMatch = SENSE_VOICE_LANG_REGEX.find(rawText)
-        if (tagMatch != null) {
-            val fromTag = normalizeLangCode(tagMatch.groupValues[1])
-            if (fromTag.isNotEmpty()) return fromTag
+        if (byUnicode == "ja" || byUnicode == "ko" || byUnicode == "en") {
+            return byUnicode
         }
-
-        return inferLangFromUnicode(stripSenseVoiceTags(rawText))
+        if (byUnicode == "zh") {
+            return if (modelLang == "ja") "ja" else "zh"
+        }
+        return modelLang
     }
 
     /** 유니코드 문자 분포 기반 보조 언어 판별. */

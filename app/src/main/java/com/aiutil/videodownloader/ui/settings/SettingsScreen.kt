@@ -2,6 +2,7 @@ package com.aiutil.videodownloader.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,12 +13,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,6 +64,7 @@ fun SettingsScreen(
     val wifiOnly by App.settings.wifiOnly.collectAsStateWithLifecycle()
     val autoPreTranslate by App.settings.autoPreTranslate.collectAsStateWithLifecycle()
     val geminiApiKey by App.settings.geminiApiKey.collectAsStateWithLifecycle()
+    val sourceLangCode by App.settings.sourceLangCode.collectAsStateWithLifecycle()
     val modelState by OnDeviceModelManager.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var showGeminiKey by remember { mutableStateOf(false) }
@@ -278,6 +282,29 @@ fun SettingsScreen(
                                     },
                                 ) { Text("지금 받기 (~160MB)") }
                             }
+                        }
+                    }
+
+                    Text(
+                        text = "영상 원본 언어 (알면 고정 권장)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            "auto" to "자동 감지",
+                            "ja" to "일본어 고정",
+                            "zh" to "중국어 고정",
+                            "en" to "영어 고정",
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = sourceLangCode == code,
+                                onClick = { App.settings.setSourceLangCode(code) },
+                                label = { Text(label) },
+                            )
                         }
                     }
 
