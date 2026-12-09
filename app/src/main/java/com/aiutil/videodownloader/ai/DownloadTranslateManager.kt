@@ -469,7 +469,7 @@ class DownloadTranslateManager(
                     fixedLang != null -> fixedLang
                     LanguageFilter.isAllowedSourceLanguage(rawLang) -> rawLang
                     languageConfirmed && LanguageFilter.inferLangFromUnicode(cleanText) != "ko" ->
-                        dominantLang.ifEmpty { continue }
+                        dominantLang.takeIf { it.isNotEmpty() } ?: continue
                     else -> continue
                 }
 
