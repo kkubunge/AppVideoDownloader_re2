@@ -2,6 +2,7 @@ package com.aiutil.videodownloader.browser
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -94,6 +95,10 @@ class BrowserTab(
         private set
     var canGoBack by mutableStateOf(restoredBackStack.isNotEmpty())
         private set
+    var canGoForward by mutableStateOf(false)
+        private set
+    var scrollY by mutableIntStateOf(0)
+        private set
     var progress by mutableIntStateOf(0)
         private set
 
@@ -112,17 +117,22 @@ class BrowserTab(
                 // about:blank은 '빈 탭'을 뜻한다. 주소로 보이면 시작 화면이 가려진다.
                 url = if (navigatedUrl == BLANK_PAGE) "" else navigatedUrl
                 canGoBack = (!clearHistoryOnNextFinish && back) || restoredBackStack.isNotEmpty()
+                canGoForward = !clearHistoryOnNextFinish && webView.canGoForward()
                 onStateChanged()
             },
             onLoadingChanged = { loading ->
                 isLoading = loading
-                if (!loading) {
+                if (loading) {
+                    scrollY = 0
+                } else {
                     progress = 100
+                    scrollY = webView.scrollY.coerceAtLeast(0)
                     if (clearHistoryOnNextFinish) {
                         clearHistoryOnNextFinish = false
                         webView.clearHistory()
                         canGoBack = webView.canGoBack() || restoredBackStack.isNotEmpty()
                     }
+                    canGoForward = webView.canGoForward()
                 }
             },
             onPageSettled = ::restoreScrollIfReturning,
@@ -131,7 +141,7 @@ class BrowserTab(
         webView = createWebView(context, snifferClient)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     private fun createWebView(context: Context, snifferClient: SnifferWebViewClient): WebView =
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -143,17 +153,26 @@ class BrowserTab(
             // 번쩍이는 것도 이걸로 막는다.
             setBackgroundColor(android.graphics.Color.WHITE)
 
-            // 보던 자리를 계속 기억해 둔다. 뒤로 가기·로딩 중 초기 scrollY=0으로
-            // 리셋될 때 기존에 기억해 둔 위치를 덮어쓰지 않도록 보호한다.
-            setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                val key = snifferClient.currentUrl
-                if (key.isBlank()) return@setOnScrollChangeListener
-                val now = System.currentTimeMillis()
-                if (returningBack || isLoading || (key == restoringUrl && now < restoringUntilMs)) {
-                    val prev = scrollPositions[key] ?: 0
-                    if (scrollY < prev) return@setOnScrollChangeListener
+            // 사용자가 화면을 직접 터치하면 자동 스크롤 복원을 즉시 중단해 손가락과 싸우지 않게 한다.
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && restoringUrl != null) {
+                    clearPendingRestore()
                 }
-                scrollPositions[key] = scrollY
+                false
+            }
+
+            // 보던 자리를 기억해 둔다. 페이지 로딩·뒤로가기 전환·자동 복원 중에는
+            // 이전 페이지의 scrollY나 임시 0값이 다른 페이지의 위치를 덮어쓰지 않도록 기록하지 않는다.
+            setOnScrollChangeListener { _, _, newScrollY, _, _ ->
+                val clampedY = newScrollY.coerceAtLeast(0)
+                this@BrowserTab.scrollY = clampedY
+                val key = snifferClient.currentUrl
+                if (key.isBlank() || key == BLANK_PAGE) return@setOnScrollChangeListener
+                val now = System.currentTimeMillis()
+                if (isLoading || returningBack || (key == restoringUrl && now < restoringUntilMs)) {
+                    return@setOnScrollChangeListener
+                }
+                scrollPositions[key] = clampedY
             }
 
             settings.apply {
@@ -253,6 +272,8 @@ class BrowserTab(
         url = ""
         title = ""
         canGoBack = false
+        canGoForward = false
+        scrollY = 0
         detections.clear()
         webView.loadUrl(BLANK_PAGE)
         onStateChanged()
@@ -285,6 +306,7 @@ class BrowserTab(
         clearHistoryOnNextFinish = true
         url = previous
         canGoBack = restoredBackStack.isNotEmpty()
+        canGoForward = false
         val seq = ++loadSeq
         SiteAccessManager.runWhenReady {
             if (!destroyed && seq == loadSeq) {
@@ -292,6 +314,25 @@ class BrowserTab(
             }
         }
         onStateChanged()
+    }
+
+    fun goForward() {
+        if (webView.canGoForward()) {
+            clearPendingRestore()
+            loadSeq++
+            webView.goForward()
+        }
+    }
+
+    /** 현재 페이지를 즉시 맨 위로 올린다. */
+    fun scrollToTop() {
+        clearPendingRestore()
+        scrollY = 0
+        webView.scrollTo(0, 0)
+        webView.evaluateJavascript(
+            "window.scrollTo(0, 0); document.documentElement.scrollTop = 0; document.body.scrollTop = 0;",
+            null,
+        )
     }
 
     /**
@@ -333,8 +374,9 @@ class BrowserTab(
     /**
      * 뒤로 갔을 때 보던 자리로 되돌린다.
      *
-     * doUpdateVisitedHistory와 onPageFinished 양쪽에서 불릴 수 있으므로, 복원 중에는
-     * 목표 위치를 유지한 채 타이머를 재설정한다.
+     * 주의: [scrollPositions]는 Android View 물리 픽셀(`webView.scrollY`) 기준이므로
+     * CSS 픽셀 기준인 `window.scrollTo`에 그대로 넘기면 기기 배율(3~4배)만큼 과도하게 내려가
+     * 화면 맨 밑으로 떨어지는 버그가 생긴다. 반드시 물리 픽셀 단위인 `webView.scrollTo`만 사용한다.
      */
     private fun restoreScrollIfReturning(pageUrl: String) {
         val now = System.currentTimeMillis()
@@ -354,17 +396,24 @@ class BrowserTab(
             else -> return
         }
 
+        // WebView 자체 BFCache가 이미 목표 위치 근처까지 복원했다면 추가 이동 없이 종료한다.
+        if (webView.scrollY >= target - RESTORE_TOLERANCE_PX) {
+            clearPendingRestore()
+            return
+        }
+
         restoringUntilMs = now + 2_200L
         val token = ++restoreToken
 
         // 내용이 다 그려지기 전에는 그만큼 내려갈 수 없다. 자리가 날 때까지 몇 번 시도한다.
         RESTORE_DELAYS_MS.forEach { delay ->
             webView.postDelayed({
-                if (token != restoreToken) return@postDelayed
-                if (webView.scrollY < target) {
-                    webView.scrollTo(0, target)
-                    webView.evaluateJavascript("window.scrollTo(0, $target);", null)
+                if (destroyed || token != restoreToken || client.currentUrl != pageUrl) return@postDelayed
+                if (webView.scrollY >= target - RESTORE_TOLERANCE_PX) {
+                    clearPendingRestore()
+                    return@postDelayed
                 }
+                webView.scrollTo(0, target)
             }, delay)
         }
     }
@@ -431,6 +480,9 @@ class BrowserTab(
 
         /** 앱을 껐다 켜도 이어갈 뒤로가기 방문 기록 최대 수. */
         const val MAX_BACK_HISTORY = 30
+
+        /** 이미 목표 위치 근처까지 복원됐다고 판단할 허용 오차(물리 픽셀). */
+        const val RESTORE_TOLERANCE_PX = 32
 
         /**
          * 되돌리기를 시도할 시점들.

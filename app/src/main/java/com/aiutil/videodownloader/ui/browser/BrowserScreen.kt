@@ -2,30 +2,47 @@ package com.aiutil.videodownloader.ui.browser
 
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -38,11 +55,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,18 +68,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aiutil.videodownloader.App
 import com.aiutil.videodownloader.BuildConfig
@@ -145,21 +168,23 @@ fun BrowserScreen(
 
         // 페이지 내용과 주소창 사이의 경계. 사이트 배경이 밝으면 이 선이 없을 때
         // 주소창이 어디까지인지 알 수 없다.
-        HorizontalDivider()
+        HorizontalDivider(thickness = 0.5.dp)
 
         // 진행률을 알 수 있으면 그대로 보여주고, 아직 모를 때만 불확정 막대를 쓴다.
         activeTab?.takeIf { it.isLoading }?.let { tab ->
             if (tab.progress in 1..99) {
                 LinearProgressIndicator(
                     progress = { tab.progress / 100f },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
                 )
             } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
         }
 
         val showStartPage = activeTab == null || activeTab.url.isBlank()
+        val scrollTopThresholdPx = with(LocalDensity.current) { 180.dp.roundToPx() }
+        val showScrollToTop = !showStartPage && (activeTab?.scrollY ?: 0) > scrollTopThresholdPx
 
         // 받기 버튼은 하단 막대로 옮겼다. 페이지 위에 떠 있으면 내용을 가린다.
         Box(Modifier.weight(1f)) {
@@ -180,6 +205,32 @@ fun BrowserScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showScrollToTop,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 16.dp),
+            ) {
+                val dark = isSystemInDarkTheme()
+                SmallFloatingActionButton(
+                    onClick = { activeTab?.scrollToTop() },
+                    shape = CircleShape,
+                    containerColor = if (dark) {
+                        Color(0xE6303134)
+                    } else {
+                        Color(0xF0FFFFFF)
+                    },
+                    contentColor = if (dark) Color(0xFFE8EAED) else Color(0xFF202124),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "맨 위로",
+                    )
                 }
             }
 
@@ -329,222 +380,446 @@ private fun AddressBar(
     detectedCount: Int,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val activeTab = tabManager.activeTab
+    val currentUrl = activeTab?.url.orEmpty()
     var menuOpen by remember { mutableStateOf(false) }
+    var isEditing by remember { mutableStateOf(false) }
+    var fieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    val focusRequester = remember { FocusRequester() }
     val wifiOnly by App.settings.wifiOnly.collectAsStateWithLifecycle()
 
-    // 기기 배색(동적 색상)에 맡겼더니 막대 전체가 검게 칠해져 아이콘까지 묻히는
-    // 경우가 있었다. 주소창은 길을 잃으면 앱을 쓸 수 없는 곳이라 색을 직접 지정한다.
+    // 탭 전환·페이지 이동 시 편집 중이 아니면 주소를 최신 상태로 맞춘다.
+    LaunchedEffect(activeTab?.id, currentUrl) {
+        if (!isEditing) {
+            fieldValue = TextFieldValue(currentUrl)
+        }
+    }
+
+    // 주소창을 눌러 편집 모드에 들어가면 즉시 포커스를 주고 전체 주소를 선택한다.
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            focusRequester.requestFocus()
+        }
+    }
+
+    BackHandler(enabled = isEditing) {
+        isEditing = false
+        viewModel.onAddressFocusChanged(false, currentUrl)
+        focusManager.clearFocus()
+    }
+
+    // 크롬 안드로이드 툴바 색상(다크/라이트 직접 지정으로 동적 테마 대비 저하 방지).
     val dark = isSystemInDarkTheme()
-    val barColor = if (dark) Color(0xFF2B3036) else Color(0xFFEFF1F3)
-    val fieldColor = if (dark) Color(0xFF3C4043) else Color(0xFFFFFFFF)
+    val barColor = if (dark) Color(0xFF1F1F1F) else Color(0xFFFFFFFF)
+    val pillColor = if (dark) Color(0xFF35363A) else Color(0xFFEFF1F3)
     val barContentColor = if (dark) Color(0xFFE8EAED) else Color(0xFF202124)
-    val outlineColor = if (dark) Color(0xFF5F6368) else Color(0xFFBDC1C6)
+    val subtleContentColor = if (dark) Color(0xFF9AA0A6) else Color(0xFF5F6368)
+    val pillShape = RoundedCornerShape(24.dp)
+
+    fun startEditing() {
+        val initial = currentUrl.ifBlank { viewModel.addressText }
+        fieldValue = TextFieldValue(text = initial, selection = TextRange(0, initial.length))
+        viewModel.addressText = initial
+        viewModel.onAddressFocusChanged(true, currentUrl)
+        isEditing = true
+    }
+
+    fun finishEditing(submit: Boolean) {
+        val text = fieldValue.text
+        isEditing = false
+        viewModel.onAddressFocusChanged(false, currentUrl)
+        focusManager.clearFocus()
+        if (submit && text.isNotBlank()) {
+            viewModel.addressText = text
+            viewModel.submitAddress(text)
+        }
+    }
 
     Surface(color = barColor, contentColor = barContentColor) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 2.dp, vertical = 4.dp),
+                .height(56.dp)
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = { activeTab?.goBack() },
-                enabled = activeTab?.canGoBack == true,
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
-            }
-
-            IconButton(
-                onClick = {
-                    activeTab?.goHome()
-                    viewModel.addressText = ""
-                },
-                enabled = activeTab?.url?.isNotBlank() == true,
-            ) {
-                Icon(Icons.Default.Home, contentDescription = "시작 화면")
-            }
-
-            val fieldShape = RoundedCornerShape(22.dp)
-            TextField(
-                value = viewModel.addressText,
-                onValueChange = { viewModel.addressText = it },
-                modifier = Modifier
-                    .weight(1f)
-                    .border(1.dp, outlineColor, fieldShape)
-                    .onFocusChanged {
-                        viewModel.onAddressFocusChanged(it.isFocused, activeTab?.url.orEmpty())
+            if (!isEditing) {
+                IconButton(
+                    onClick = {
+                        activeTab?.goHome()
+                        viewModel.addressText = ""
                     },
-                singleLine = true,
-                placeholder = {
-                    Text("주소 또는 검색어", color = barContentColor.copy(alpha = 0.6f))
-                },
-                leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = null, tint = barContentColor)
-                },
-                // 이동은 입력란 안에 둔다. 바깥에 버튼을 더 두면 주소가 보일 자리가 줄어든다.
-                trailingIcon = {
-                    IconButton(
-                        onClick = { viewModel.submitAddress() },
-                        enabled = viewModel.addressText.isNotBlank(),
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Home,
+                        contentDescription = "시작 화면",
+                        modifier = Modifier.size(24.dp),
+                        tint = barContentColor,
+                    )
+                }
+
+                Spacer(Modifier.width(2.dp))
+
+                // 크롬 스타일 둥근 알약 주소창 (평소에는 도메인만 깔끔하게 표시)
+                val displayHost = remember(currentUrl) { chromeDisplayHost(currentUrl) }
+                Surface(
+                    color = pillColor,
+                    shape = pillShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(pillShape)
+                        .clickable { startEditing() },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "이동",
+                            imageVector = if (currentUrl.isNotBlank()) {
+                                Icons.Outlined.Tune
+                            } else {
+                                Icons.Default.Search
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp),
+                            tint = if (currentUrl.isNotBlank()) barContentColor else subtleContentColor,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = displayHost.ifBlank { "검색어 또는 URL 입력" },
+                            color = if (displayHost.isNotBlank()) barContentColor else subtleContentColor,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(4.dp))
+
+                IconButton(
+                    onClick = {
+                        if (tabManager.openTab(context) == null) {
+                            viewModel.notify("탭은 최대 ${TabManager.MAX_TABS}개까지 열 수 있습니다")
+                        }
+                    },
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "새 탭",
+                        modifier = Modifier.size(24.dp),
+                        tint = barContentColor,
+                    )
+                }
+
+                TabCountButton(
+                    count = tabManager.count,
+                    onClick = { viewModel.sheet = BrowserViewModel.Sheet.TABS },
+                )
+
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "메뉴",
+                            modifier = Modifier.size(22.dp),
                             tint = barContentColor,
                         )
                     }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { viewModel.submitAddress() }),
-                shape = fieldShape,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = fieldColor,
-                    unfocusedContainerColor = fieldColor,
-                    focusedTextColor = barContentColor,
-                    unfocusedTextColor = barContentColor,
-                    cursorColor = barContentColor,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                ),
-            )
 
-            TabCountButton(
-                count = tabManager.count,
-                onClick = { viewModel.sheet = BrowserViewModel.Sheet.TABS },
-            )
-
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "메뉴")
-                }
-
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(if (activeTab?.isLoading == true) "중지" else "새로고침") },
-                        onClick = {
-                            menuOpen = false
-                            if (activeTab?.isLoading == true) activeTab.stopLoading()
-                            else activeTab?.reload()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("새 탭") },
-                        onClick = {
-                            menuOpen = false
-                            if (tabManager.openTab(context) == null) {
-                                viewModel.notify("탭은 최대 ${TabManager.MAX_TABS}개까지 열 수 있습니다")
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        // 크롬 3점 메뉴 상단 빠른 동작 막대 (뒤로 · 앞으로 · 즐겨찾기 · 새로고침)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    menuOpen = false
+                                    activeTab?.goBack()
+                                },
+                                enabled = activeTab?.canGoBack == true,
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                             }
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("탭 목록 (${tabManager.count})") },
-                        onClick = {
-                            menuOpen = false
-                            viewModel.sheet = BrowserViewModel.Sheet.TABS
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (isBookmarked) "즐겨찾기에서 제거" else "즐겨찾기 추가") },
-                        onClick = {
-                            menuOpen = false
-                            viewModel.toggleBookmark(
-                                url = activeTab?.url.orEmpty(),
-                                title = activeTab?.displayTitle.orEmpty(),
-                            )
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("즐겨찾기 목록") },
-                        onClick = {
-                            menuOpen = false
-                            viewModel.sheet = BrowserViewModel.Sheet.BOOKMARKS
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("찾은 영상 목록 (${detectedCount})") },
-                        onClick = {
-                            menuOpen = false
-                            viewModel.sheet = BrowserViewModel.Sheet.DETECTED
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("영상 다시 스캔") },
-                        enabled = activeTab?.url?.isNotBlank() == true,
-                        onClick = {
-                            menuOpen = false
-                            activeTab?.rescanVideos()
-                            viewModel.notify("목록을 비우고 현재 페이지를 다시 스캔합니다")
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("다운로드 이력") },
-                        onClick = {
-                            menuOpen = false
-                            viewModel.sheet = BrowserViewModel.Sheet.HISTORY
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Wi-Fi에서만 받기: ${if (wifiOnly) "켜짐" else "꺼짐"}") },
-                        onClick = {
-                            menuOpen = false
-                            val next = !wifiOnly
-                            App.settings.setWifiOnly(next)
-                            viewModel.notify(
-                                if (next) "Wi-Fi에서만 받기를 켰습니다" else "Wi-Fi에서만 받기를 껐습니다"
-                            )
-                        },
-                    )
+                            IconButton(
+                                onClick = {
+                                    menuOpen = false
+                                    activeTab?.goForward()
+                                },
+                                enabled = activeTab?.canGoForward == true,
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "앞으로")
+                            }
+                            IconButton(
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.toggleBookmark(
+                                        url = currentUrl,
+                                        title = activeTab?.displayTitle.orEmpty(),
+                                    )
+                                },
+                                enabled = currentUrl.isNotBlank(),
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Default.Star else Icons.Outlined.StarBorder,
+                                    contentDescription = if (isBookmarked) "즐겨찾기에서 제거" else "즐겨찾기 추가",
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    menuOpen = false
+                                    if (activeTab?.isLoading == true) activeTab.stopLoading()
+                                    else activeTab?.reload()
+                                },
+                                enabled = currentUrl.isNotBlank(),
+                            ) {
+                                Icon(
+                                    imageVector = if (activeTab?.isLoading == true) Icons.Default.Close else Icons.Default.Refresh,
+                                    contentDescription = if (activeTab?.isLoading == true) "중지" else "새로고침",
+                                )
+                            }
+                        }
 
-                    HorizontalDivider()
+                        HorizontalDivider()
 
-                    DropdownMenuItem(
-                        text = { Text("현재 사이트 진단") },
-                        enabled = activeTab?.url?.isNotBlank() == true,
-                        onClick = {
-                            menuOpen = false
-                            viewModel.runSiteDiagnostics(activeTab)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("사이트 진단 · 동작 기록") },
-                        onClick = {
-                            menuOpen = false
-                            viewModel.sheet = BrowserViewModel.Sheet.DEBUG
-                        },
-                    )
+                        DropdownMenuItem(
+                            text = { Text("새 탭") },
+                            onClick = {
+                                menuOpen = false
+                                if (tabManager.openTab(context) == null) {
+                                    viewModel.notify("탭은 최대 ${TabManager.MAX_TABS}개까지 열 수 있습니다")
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("탭 목록 (${tabManager.count})") },
+                            onClick = {
+                                menuOpen = false
+                                viewModel.sheet = BrowserViewModel.Sheet.TABS
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("즐겨찾기 목록") },
+                            onClick = {
+                                menuOpen = false
+                                viewModel.sheet = BrowserViewModel.Sheet.BOOKMARKS
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("찾은 영상 목록 (${detectedCount})") },
+                            onClick = {
+                                menuOpen = false
+                                viewModel.sheet = BrowserViewModel.Sheet.DETECTED
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("영상 다시 스캔") },
+                            enabled = currentUrl.isNotBlank(),
+                            onClick = {
+                                menuOpen = false
+                                activeTab?.rescanVideos()
+                                viewModel.notify("목록을 비우고 현재 페이지를 다시 스캔합니다")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("다운로드 이력") },
+                            onClick = {
+                                menuOpen = false
+                                viewModel.sheet = BrowserViewModel.Sheet.HISTORY
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Wi-Fi에서만 받기: ${if (wifiOnly) "켜짐" else "꺼짐"}") },
+                            onClick = {
+                                menuOpen = false
+                                val next = !wifiOnly
+                                App.settings.setWifiOnly(next)
+                                viewModel.notify(
+                                    if (next) "Wi-Fi에서만 받기를 켰습니다" else "Wi-Fi에서만 받기를 껐습니다"
+                                )
+                            },
+                        )
 
-                    // 설치된 것이 어느 빌드인지 바로 확인하기 위한 표시.
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "빌드 ${BuildConfig.BUILD_ID}",
-                                style = MaterialTheme.typography.bodySmall,
+                        HorizontalDivider()
+
+                        DropdownMenuItem(
+                            text = { Text("현재 사이트 진단") },
+                            enabled = currentUrl.isNotBlank(),
+                            onClick = {
+                                menuOpen = false
+                                viewModel.runSiteDiagnostics(activeTab)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("사이트 진단 · 동작 기록") },
+                            onClick = {
+                                menuOpen = false
+                                viewModel.sheet = BrowserViewModel.Sheet.DEBUG
+                            },
+                        )
+
+                        // 설치된 것이 어느 빌드인지 바로 확인하기 위한 표시.
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "빌드 ${BuildConfig.BUILD_ID}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            enabled = false,
+                            onClick = {},
+                        )
+                    }
+                }
+            } else {
+                // 편집 모드: 크롬처럼 툴바 전체 너비를 주소 입력에 사용해 긴 URL도 편하게 수정한다.
+                var hadFocus by remember { mutableStateOf(false) }
+
+                Surface(
+                    color = pillColor,
+                    shape = pillShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .padding(horizontal = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp),
+                            tint = subtleContentColor,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (fieldValue.text.isEmpty()) {
+                                Text(
+                                    text = "검색어 또는 URL 입력",
+                                    color = subtleContentColor,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = fieldValue,
+                                onValueChange = { next ->
+                                    fieldValue = next
+                                    viewModel.addressText = next.text
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused) {
+                                            hadFocus = true
+                                        } else if (hadFocus) {
+                                            finishEditing(submit = false)
+                                        }
+                                    },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = barContentColor,
+                                    fontSize = 15.sp,
+                                ),
+                                cursorBrush = SolidColor(barContentColor),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = { finishEditing(submit = true) }),
                             )
-                        },
-                        enabled = false,
-                        onClick = {},
-                    )
+                        }
+                        if (fieldValue.text.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    fieldValue = TextFieldValue("")
+                                    viewModel.addressText = ""
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "지우기",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = subtleContentColor,
+                                )
+                            }
+                            IconButton(
+                                onClick = { finishEditing(submit = true) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "이동",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = barContentColor,
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { finishEditing(submit = false) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "닫기",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = subtleContentColor,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/** 크롬처럼 열린 탭 수를 네모 안에 보여주는 버튼. */
+/** 크롬 주소창처럼 비편집 상태에서 `https://www.`를 떼고 호스트명만 깔끔하게 표시한다. */
+internal fun chromeDisplayHost(url: String): String {
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) return ""
+    val host = runCatching { java.net.URL(trimmed).host }.getOrNull().orEmpty()
+    return if (host.isNotBlank()) host.removePrefix("www.") else trimmed
+}
+
+/** 크롬처럼 열린 탭 수를 둥근 네모 안에 보여주는 버튼. */
 @Composable
 private fun TabCountButton(count: Int, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(42.dp),
+    ) {
         Box(
             modifier = Modifier
                 .size(22.dp)
-                .border(2.dp, LocalContentColor.current, RoundedCornerShape(6.dp)),
+                .border(1.8.dp, LocalContentColor.current, RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelSmall,
+                text = if (count > 99) ":D" else count.toString(),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
                 color = LocalContentColor.current,
             )
         }
