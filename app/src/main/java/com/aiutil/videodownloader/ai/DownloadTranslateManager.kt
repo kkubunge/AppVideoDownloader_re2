@@ -24,12 +24,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -70,6 +72,12 @@ class DownloadTranslateManager(
     private val translator = HybridTextTranslator()
     private val earlyAudioJobs = ConcurrentHashMap<String, Deferred<EarlyAudioOutcome>>()
     private val canceledIds = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var activeTaskDownloadId: String? = null
+
+    @Volatile
+    private var activeTaskJob: Job? = null
 
     private val _activeTask = MutableStateFlow<ActiveTaskInfo?>(null)
     val activeTask: StateFlow<ActiveTaskInfo?> = _activeTask.asStateFlow()
@@ -120,10 +128,18 @@ class DownloadTranslateManager(
     fun cancelFor(downloadId: String) {
         canceledIds.add(downloadId)
         earlyAudioJobs.remove(downloadId)?.cancel()
+        if (activeTaskDownloadId == downloadId) {
+            activeTaskJob?.cancel()
+        }
     }
 
     fun enqueueOrFinalize(item: DownloadItem, force: Boolean = false) {
         if (!force && !App.settings.autoPreTranslate.value) return
+        if (!item.outputUri.isNullOrBlank() && !MediaStoreSaver.exists(appContext, item.outputUri)) {
+            cancelFor(item.id)
+            store.remove(item.id)
+            return
+        }
         canceledIds.remove(item.id)
         ensureWorkerStarted()
         store.update(item.id) {
@@ -155,25 +171,42 @@ class DownloadTranslateManager(
         scope.launch {
             val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
             for (req in queue) {
+                if (isCanceledOrRemoved(req.downloadId, req.outputUri)) {
+                    earlyAudioJobs.remove(req.downloadId)?.cancel()
+                    continue
+                }
                 val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideoDownloader:AiSubtitle")?.apply {
                     setReferenceCounted(false)
                     runCatching { acquire(2 * 60 * 60 * 1000L) }
                 }
                 try {
-                    processRequest(req)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Log.w(TAG, "AI 자막 생성 실패: ${req.fileName}", t)
-                    DebugLog.log("AI자막", "실패 · ${req.fileName} · ${t.message}")
-                    store.update(req.downloadId) {
-                        it.copy(
-                            translateStatus = TranslateStatus.FAILED,
-                            translateProgress = 0f,
-                            translateMessage = "자막 생성 실패: ${t.message ?: "오류"}",
-                        )
+                    activeTaskDownloadId = req.downloadId
+                    val job = launch {
+                        try {
+                            processRequest(req)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            if (!isCanceledOrRemoved(req.downloadId, req.outputUri)) {
+                                Log.w(TAG, "AI 자막 생성 실패: ${req.fileName}", t)
+                                DebugLog.log("AI자막", "실패 · ${req.fileName} · ${t.message}")
+                                store.update(req.downloadId) {
+                                    it.copy(
+                                        translateStatus = TranslateStatus.FAILED,
+                                        translateProgress = 0f,
+                                        translateMessage = "자막 생성 실패: ${t.message ?: "오류"}",
+                                    )
+                                }
+                            }
+                        }
                     }
+                    activeTaskJob = job
+                    job.join()
+                } catch (ce: CancellationException) {
+                    if (!isActive) throw ce
                 } finally {
+                    activeTaskJob = null
+                    activeTaskDownloadId = null
                     runCatching {
                         if (wakeLock?.isHeld == true) wakeLock.release()
                     }
@@ -183,8 +216,19 @@ class DownloadTranslateManager(
         }
     }
 
+    private fun isCanceledOrRemoved(downloadId: String, outputUri: String?): Boolean {
+        if (downloadId in canceledIds) return true
+        if (store.get(downloadId) == null) return true
+        if (!outputUri.isNullOrBlank() && !MediaStoreSaver.exists(appContext, outputUri)) {
+            canceledIds.add(downloadId)
+            store.remove(downloadId)
+            return true
+        }
+        return false
+    }
+
     private suspend fun processRequest(req: TranslateRequest) {
-        if (req.downloadId in canceledIds) {
+        if (isCanceledOrRemoved(req.downloadId, req.outputUri)) {
             earlyAudioJobs.remove(req.downloadId)?.cancel()
             return
         }
@@ -192,7 +236,7 @@ class DownloadTranslateManager(
         if (early != null) {
             _activeTask.value = ActiveTaskInfo(req.downloadId, req.fileName, "동시 번역 마무리 중…", 0.9f)
             val outcome = early.await()
-            if (req.downloadId in canceledIds) return
+            if (isCanceledOrRemoved(req.downloadId, req.outputUri)) return
             if (outcome.skippedReason != null) {
                 markSkipped(req.downloadId, req.fileName, outcome.skippedReason)
                 return
@@ -230,7 +274,7 @@ class DownloadTranslateManager(
             filePath = "",
             uriString = req.outputUri.orEmpty(),
             onIntermediateSave = { cues ->
-                if (req.downloadId in canceledIds) return@runOnDeviceAudioPipeline
+                if (isCanceledOrRemoved(req.downloadId, req.outputUri)) return@runOnDeviceAudioPipeline
                 val srt = SubtitleUtil.toSrt(cues, useTranslated = true)
                 if (srt.isNotBlank()) {
                     val updatedUri = MediaStoreSaver.saveOrUpdateSubtitle(
@@ -248,7 +292,7 @@ class DownloadTranslateManager(
             },
         )
 
-        if (req.downloadId in canceledIds) return
+        if (isCanceledOrRemoved(req.downloadId, req.outputUri)) return
         if (outcome.skippedReason != null) {
             markSkipped(req.downloadId, req.fileName, outcome.skippedReason)
             return

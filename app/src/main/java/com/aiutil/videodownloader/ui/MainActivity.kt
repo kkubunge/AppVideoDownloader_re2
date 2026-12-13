@@ -54,6 +54,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // 사용자가 '출처를 알 수 없는 앱 설치' 권한을 허용하고 돌아오면 즉시 설치 창을 띄운다.
         App.updater.resumePendingInstallIfPermitted()
+        // 외부 앱(갤러리·플레이어 등)에서 삭제한 영상이 보관함에 남지 않도록 즉시 동기화한다.
+        App.downloads.pruneMissingCompletedFiles()
     }
 
     override fun onNewIntent(intent: Intent) {

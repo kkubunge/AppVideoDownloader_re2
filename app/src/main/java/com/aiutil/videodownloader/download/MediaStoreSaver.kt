@@ -188,6 +188,52 @@ object MediaStoreSaver {
     }
 
     /**
+     * 저장된 영상 파일([uriString])이 기기에 실제로 남아 있는지 확인한다.
+     *
+     * 갤러리·내 파일·외부 플레이어에서 삭제되었거나(휴지통 이동 포함) MediaStore에서
+     * 사라진 경우 `false`를 반환한다. 알 수 없는 권한 예외 시에는 오삭제 방지를 위해 `true`를 유지한다.
+     */
+    fun exists(context: Context, uriString: String?): Boolean {
+        if (uriString.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return false
+            val file = File(path)
+            return file.exists() && file.length() > 0L
+        }
+        if (uri.scheme != "content") return true
+
+        val resolver = context.contentResolver
+        // 1) MediaStore 행 존재 여부 확인 (Android 11+ 휴지통 이동 시 기본 쿼리에서 제외되므로 0건 반환)
+        try {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return false
+            } ?: return false
+        } catch (_: SecurityException) {
+            return true
+        } catch (_: IllegalArgumentException) {
+            return false
+        } catch (_: Throwable) {
+            // 쿼리가 실패해도 실제 디스크립터 열기로 한 번 더 확인한다.
+        }
+
+        // 2) 실제 파일 디스크립터 확인 (행만 남고 실물 파일이 지워진 경우까지 걸러낸다)
+        return try {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.length != 0L
+            } ?: false
+        } catch (_: java.io.FileNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            true
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    /**
      * 영상 삭제 시 동반된 `.ko.srt`(및 같은 이름의 `.srt`/`.vtt`/`.ass`) 자막 파일도 함께 삭제한다.
      */
     fun deleteCompanionSubtitles(

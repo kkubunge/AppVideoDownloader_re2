@@ -69,6 +69,11 @@ fun LibraryScreen(
     var pendingSingleDelete by remember { mutableStateOf<DownloadItem?>(null) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
 
+    // 보관함에 들어올 때마다 기기에서 외부 삭제된 영상을 확인해 즉시 정리한다.
+    LaunchedEffect(Unit) {
+        App.downloads.pruneMissingCompletedFiles()
+    }
+
     // 목록에서 사라진 항목이 선택에 남아 있으면 개수가 어긋난다.
     LaunchedEffect(completed) {
         val ids = completed.mapTo(HashSet()) { it.id }

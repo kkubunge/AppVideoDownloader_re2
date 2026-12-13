@@ -3,6 +3,7 @@ package com.aiutil.videodownloader.data
 import android.content.Context
 import com.aiutil.videodownloader.model.DownloadItem
 import com.aiutil.videodownloader.model.DownloadStatus
+import com.aiutil.videodownloader.model.TranslateStatus
 import kotlinx.serialization.builtins.ListSerializer
 
 /**
@@ -58,15 +59,32 @@ class DownloadStore(context: Context) : JsonListStore<DownloadItem>(
     }
 
     /**
-     * 프로세스가 비정상 종료되면 RUNNING 상태가 그대로 남는다. 시작 시 한 번 PAUSED로
-     * 내려 두어야 UI에 "진행 중인데 아무 일도 안 일어나는" 항목이 남지 않는다.
+     * 프로세스가 종료·재시작되면 이전 메모리의 다운로드·자막 대기열은 모두 비워진다.
+     * - 진행/대기 중이던 다운로드는 PAUSED로 내리고,
+     * - 대기/실행 중이던 AI 자막 상태(QUEUED/RUNNING/PREPARING_MODEL)는 NONE으로 초기화해
+     *   실제로 돌지 않는데도 "AI 자막 대기 중…"이 영구히 남는 현상을 막는다.
      */
     fun reconcileOnStartup() {
-        snapshot = snapshot.map {
-            if (it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.QUEUED) {
-                it.copy(status = DownloadStatus.PAUSED)
-            } else it
+        var changed = false
+        snapshot = snapshot.map { item ->
+            var next = item
+            if (next.status == DownloadStatus.RUNNING || next.status == DownloadStatus.QUEUED) {
+                next = next.copy(status = DownloadStatus.PAUSED)
+                changed = true
+            }
+            if (next.translateStatus == TranslateStatus.QUEUED ||
+                next.translateStatus == TranslateStatus.RUNNING ||
+                next.translateStatus == TranslateStatus.PREPARING_MODEL
+            ) {
+                next = next.copy(
+                    translateStatus = TranslateStatus.NONE,
+                    translateProgress = 0f,
+                    translateMessage = null,
+                )
+                changed = true
+            }
+            next
         }
-        persist()
+        if (changed) persist()
     }
 }

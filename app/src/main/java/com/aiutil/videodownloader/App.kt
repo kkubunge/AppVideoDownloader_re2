@@ -33,6 +33,8 @@ class App : Application() {
 
         // 지난 실행이 비정상 종료됐다면 "진행 중"으로 멈춰 있는 항목이 남는다.
         store.reconcileOnStartup()
+        // 갤러리·외부 앱에서 이미 지워진 완료 영상과 고아 자막을 정리한다.
+        downloads.pruneMissingCompletedFiles()
 
         if (settings.autoCheckUpdateOnLaunch.value) {
             updater.checkForUpdate(silentIfUpToDate = true)
