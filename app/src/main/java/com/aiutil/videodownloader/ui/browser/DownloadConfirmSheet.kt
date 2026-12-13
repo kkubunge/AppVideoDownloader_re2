@@ -90,6 +90,15 @@ fun DownloadConfirmSheet(
                 modifier = Modifier.padding(top = 4.dp),
             )
 
+            plan.subtitleLabel?.let { subLabel ->
+                Text(
+                    text = subLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
             if (hasChoices) {
                 Text(
                     text = "화질 ${plan.variants.size}개 중 선택",

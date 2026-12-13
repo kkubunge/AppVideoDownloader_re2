@@ -3,9 +3,13 @@ package com.aiutil.videodownloader.browser
 import android.util.Log
 import android.webkit.JavascriptInterface
 import com.aiutil.videodownloader.core.DebugLog
+import com.aiutil.videodownloader.core.Http
 import com.aiutil.videodownloader.data.DetectionStore
 import com.aiutil.videodownloader.download.InlinePlaylistRegistry
+import com.aiutil.videodownloader.download.InlineSubtitleRegistry
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -124,6 +128,81 @@ class VideoJsBridge(
         }
     }
 
+    /**
+     * 웹 플레이어가 불러온 자막 본문(VTT/SRT/ASS/SMI 또는 video.textTracks)을 등록한다.
+     */
+    @JavascriptInterface
+    fun onInlineSubtitle(rawText: String, sourceUrl: String, langHint: String, sourceHint: String) {
+        try {
+            val info = pageInfo()
+            val saved = InlineSubtitleRegistry.registerText(
+                rawText = rawText,
+                rawSourceUrl = sourceUrl,
+                pageUrl = info.url,
+                langHint = langHint,
+                sourceHint = sourceHint,
+            ) ?: return
+            val langLabel = if (saved.isKorean) "한국어" else (saved.langHint ?: "미상")
+            DebugLog.log("자막감지", "웹 자막 포착($sourceHint · $langLabel · ${saved.cueCount}줄) · ${saved.url.take(110)}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "인라인 자막 처리 실패 ($sourceHint)", t)
+        }
+    }
+
+    /**
+     * `<track src>` 또는 네트워크 리소스에서 발견된 자막 URL을 등록하고 백그라운드에서 본문을 미리 받아 둔다.
+     */
+    @JavascriptInterface
+    fun onSubtitleUrl(url: String, langHint: String, sourceHint: String) {
+        try {
+            if (url.isBlank() || url.startsWith("blob:") || url.startsWith("data:")) return
+            val info = pageInfo()
+            val hdrs = headers()
+            val existing = InlineSubtitleRegistry.get(url)
+            if (existing != null && existing.cueCount > 0) return
+
+            InlineSubtitleRegistry.registerUrlCandidate(
+                subtitleUrl = url,
+                pageUrl = info.url,
+                langHint = langHint,
+                sourceHint = sourceHint,
+            )
+            scope.launch(Dispatchers.IO) {
+                fetchAndRegisterSubtitle(url, hdrs, info.url, langHint, sourceHint)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "자막 URL 처리 실패 ($sourceHint)", t)
+        }
+    }
+
+    private fun fetchAndRegisterSubtitle(
+        url: String,
+        hdrs: Map<String, String>,
+        pageUrl: String,
+        langHint: String?,
+        sourceHint: String,
+    ) {
+        val text = runCatching {
+            val req = Http.requestBuilder(url, hdrs).get().build()
+            Http.probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val len = resp.body?.contentLength() ?: -1L
+                if (len > 4 * 1024 * 1024L) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull() ?: return
+
+        val saved = InlineSubtitleRegistry.registerText(
+            rawText = text,
+            rawSourceUrl = url,
+            pageUrl = pageUrl,
+            langHint = langHint,
+            sourceHint = sourceHint,
+        ) ?: return
+        val langLabel = if (saved.isKorean) "한국어" else (saved.langHint ?: "미상")
+        DebugLog.log("자막감지", "웹 자막 확보($sourceHint · $langLabel · ${saved.cueCount}줄) · ${saved.url.take(110)}")
+    }
+
     /** 화면에 보이는 영상 하나하나를, 많이 보이는 순서 그대로. */
     private fun parseItems(array: JSONArray?): List<DetectionStore.ScreenItem> {
         if (array == null) return emptyList()
@@ -181,13 +260,32 @@ class VideoJsBridge(
           }
 
           // 연속 번호가 붙은 개별 세그먼트(_0001.jpg, seg12.ts 등)인지 판별한다.
-          var segRe = /(?:[_\/-]\d{3,6}\.(?:ts|m4s|jpg|jpeg|png|gif|aac|mp4)|\.(?:ts|m4s|vtt|key))(?:[?#]|$)/i;
+          // 단, 웹 자막(.vtt/.srt/.ass/.ssa/.smi)은 세그먼트로 버리지 않고 별도로 포착한다.
+          var segRe = /(?:[_\/-]\d{3,6}\.(?:ts|m4s|jpg|jpeg|png|gif|aac|mp4)|\.(?:ts|m4s|key))(?:[?#]|$)/i;
+          var subUrlRe = /\.(?:vtt|srt|ass|ssa|smi)(?:[?#]|$)/i;
+          var subTimeRe = /\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3}\s*-->\s*\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3}/;
+          var subJsonUrlRe = /https?:\/\/[^"'\s<>\\]+\.(?:vtt|srt|ass|ssa|smi)(?:\?[^"'\s<>\\]*)?/gi;
+
+          function looksSubtitleUrl(u) {
+            return !!u && usable(u) && subUrlRe.test(u);
+          }
+
           function looksLikeSegment(u) {
-            return !!u && segRe.test(u);
+            return !!u && !looksSubtitleUrl(u) && segRe.test(u);
+          }
+
+          function looksSubtitleText(txt) {
+            if (!txt || txt.length < 16) return false;
+            var head = txt.replace(/^\uFEFF/, '').slice(0, 4096);
+            if (/^\s*WEBVTT\b/i.test(head)) return true;
+            if (subTimeRe.test(head)) return true;
+            if (/\[Script Info\]/i.test(head) || /(?:^|\n)Dialogue:/i.test(head)) return true;
+            if (/<SAMI\b/i.test(head) || /<SYNC\b[^>]*Start\s*=/i.test(head)) return true;
+            return false;
           }
 
           function looksMediaUrl(u) {
-            if (!usable(u) || looksLikeSegment(u)) return false;
+            if (!usable(u) || looksLikeSegment(u) || looksSubtitleUrl(u)) return false;
             var s = u.toLowerCase();
             return s.indexOf('.m3u8') > 0 || s.indexOf('.mp4') > 0 || s.indexOf('.m4v') > 0 ||
               s.indexOf('.webm') > 0 || s.indexOf('/hls/') > 0 || s.indexOf('/vod/') > 0 ||
@@ -262,7 +360,74 @@ class VideoJsBridge(
           }
 
           var reportedHashes = {};
+          var reportedSubHashes = {};
+          var reportedSubUrls = {};
           var capturedPlaylists = [];
+          var capturedSubtitles = [];
+
+          function reportSubtitleOnce(txt, srcUrl, lang, srcHint) {
+            if (!txt || txt.length < 16 || txt.length > 3145728) return;
+            if (!looksSubtitleText(txt)) return;
+            var cleanSrc = usable(srcUrl) ? srcUrl : document.baseURI;
+            var sig = txt.length + ':' + txt.slice(0, 100) + ':' + txt.slice(-80);
+            if (reportedSubHashes[sig]) return;
+            reportedSubHashes[sig] = 1;
+            capturedSubtitles.push({ txt: txt, url: cleanSrc, lang: lang || '', src: srcHint });
+            if (capturedSubtitles.length > 6) capturedSubtitles.shift();
+            bridge.onInlineSubtitle(txt, cleanSrc, lang || '', srcHint);
+          }
+
+          function reportSubtitleUrlOnce(url, lang, srcHint) {
+            if (!looksSubtitleUrl(url)) return;
+            if (reportedSubUrls[url]) return;
+            reportedSubUrls[url] = 1;
+            bridge.onSubtitleUrl(url, lang || '', srcHint);
+          }
+
+          function inspectResponseForSubtitles(txt, finalUrl, srcHint) {
+            if (!txt || txt.length < 16 || txt.length > 3145728) return;
+            if (looksSubtitleText(txt)) {
+              reportSubtitleOnce(txt, finalUrl, '', srcHint);
+              return;
+            }
+            if (looksSubtitleUrl(finalUrl)) {
+              reportSubtitleUrlOnce(finalUrl, '', srcHint);
+              return;
+            }
+            // JSON 응답 안에 자막 URL이나 자막 원문이 문자열로 들어 있는 경우까지 포착한다.
+            var trimmed = txt.trimStart();
+            if (trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
+              if (txt.indexOf('.vtt') >= 0 || txt.indexOf('.srt') >= 0 ||
+                  txt.indexOf('.ass') >= 0 || txt.indexOf('.smi') >= 0) {
+                var norm = txt.split('\\/').join('/');
+                var matches = norm.match(subJsonUrlRe) || [];
+                for (var mi = 0; mi < matches.length && mi < 6; mi++) {
+                  reportSubtitleUrlOnce(matches[mi], '', srcHint + '-json');
+                }
+              }
+              if (txt.indexOf('WEBVTT') >= 0 || txt.indexOf('Dialogue:') >= 0 || txt.indexOf('<SAMI') >= 0) {
+                try {
+                  var parsed = JSON.parse(txt);
+                  var stack = [parsed];
+                  var steps = 0;
+                  while (stack.length > 0 && steps < 80) {
+                    steps++;
+                    var cur = stack.pop();
+                    if (!cur) continue;
+                    if (typeof cur === 'string') {
+                      if (looksSubtitleText(cur)) reportSubtitleOnce(cur, finalUrl, '', srcHint + '-json');
+                    } else if (Array.isArray(cur)) {
+                      for (var ai = 0; ai < cur.length && ai < 20; ai++) stack.push(cur[ai]);
+                    } else if (typeof cur === 'object') {
+                      var ks = Object.keys(cur);
+                      for (var ki = 0; ki < ks.length && ki < 30; ki++) stack.push(cur[ks[ki]]);
+                    }
+                  }
+                } catch (e) { }
+              }
+            }
+          }
+
           function reportM3u8Once(txt, base, src, attempt) {
             if (!txt || txt.indexOf('#EXTM3U') < 0) return;
             var finalBase = base || document.baseURI;
@@ -287,7 +452,7 @@ class VideoJsBridge(
             bridge.onInlineM3u8(txt, finalBase, inferred ? (src + '+기준추정') : src);
           }
 
-          // 1) new Blob(["#EXTM3U..."]) 가로채기 — 암호화된 매니페스트를 JS가 복호화해 넘기는 순간 포착
+          // 1) new Blob(["#EXTM3U..." | "WEBVTT..."]) 가로채기 — 메모리 생성 매니페스트·자막 포착
           try {
             var OrigBlob = window.Blob;
             if (OrigBlob && !OrigBlob.__vdlWrapped) {
@@ -296,13 +461,17 @@ class VideoJsBridge(
                   ? Reflect.construct(OrigBlob, arguments, new.target || WrappedBlob)
                   : (options !== undefined ? new OrigBlob(parts, options) : new OrigBlob(parts));
                 try {
-                  if (parts && parts.length > 0 && instance.size >= 7 && instance.size < 1572864) {
+                  if (parts && parts.length > 0 && instance.size >= 7 && instance.size < 3145728) {
                     var p0 = parts[0];
                     if (typeof p0 === 'string') {
                       if (p0.slice(0, 128).indexOf('#EXTM3U') >= 0) {
                         var joined = '';
                         for (var pi = 0; pi < parts.length; pi++) joined += String(parts[pi]);
                         reportM3u8Once(joined, document.baseURI, 'Blob');
+                      } else if (looksSubtitleText(p0)) {
+                        var subJoined = '';
+                        for (var si = 0; si < parts.length; si++) subJoined += String(parts[si]);
+                        reportSubtitleOnce(subJoined, document.baseURI, '', 'Blob');
                       }
                     } else if (p0 instanceof ArrayBuffer && hasExtM3uBytes(p0)) {
                       reportM3u8Once(decodeUtf8(p0), document.baseURI, 'Blob-AB');
@@ -323,18 +492,23 @@ class VideoJsBridge(
             }
           } catch (e) { }
 
-          // 2) URL.createObjectURL 감시 (Blob 플레이리스트 보조 포착)
+          // 2) URL.createObjectURL 감시 (Blob 플레이리스트·자막 보조 포착)
           try {
             if (window.URL && window.URL.createObjectURL && !window.URL.createObjectURL.__vdlWrapped) {
               var origCreateObjUrl = window.URL.createObjectURL;
               var wrappedCreate = function (obj) {
                 var outUrl = origCreateObjUrl.apply(this, arguments);
                 try {
-                  if (obj && typeof obj.size === 'number' && obj.size >= 7 && obj.size < 1572864 && obj.text) {
-                    obj.slice(0, 64).text().then(function (head) {
-                      if (head && head.indexOf('#EXTM3U') >= 0) {
+                  if (obj && typeof obj.size === 'number' && obj.size >= 7 && obj.size < 3145728 && obj.text) {
+                    obj.slice(0, 512).text().then(function (head) {
+                      if (!head) return;
+                      if (head.indexOf('#EXTM3U') >= 0) {
                         obj.text().then(function (full) {
                           reportM3u8Once(full, document.baseURI, 'ObjectURL');
+                        }).catch(function () { });
+                      } else if (looksSubtitleText(head)) {
+                        obj.text().then(function (full) {
+                          reportSubtitleOnce(full, document.baseURI, '', 'ObjectURL');
                         }).catch(function () { });
                       }
                     }).catch(function () { });
@@ -347,7 +521,7 @@ class VideoJsBridge(
             }
           } catch (e) { }
 
-          // 3) XHR 가로채기 — text 및 arraybuffer 모두에서 #EXTM3U 직접 추출(.jpg 위장·POST 포함)
+          // 3) XHR 가로채기 — text 및 arraybuffer 모두에서 #EXTM3U 및 웹 자막 직접 추출
           try {
             var origOpen = XMLHttpRequest.prototype.open;
             var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
@@ -381,12 +555,21 @@ class VideoJsBridge(
                         reportM3u8Once(txt, usable(finalUrl) ? finalUrl : document.baseURI, 'XHR');
                         return;
                       }
+                      if (txt && txt.length >= 16 && txt.length < 3145728) {
+                        inspectResponseForSubtitles(txt, finalUrl, 'XHR');
+                      }
                     } else if (this.responseType === 'arraybuffer' && this.response &&
-                               this.response.byteLength >= 7 && this.response.byteLength < 1572864) {
+                               this.response.byteLength >= 7 && this.response.byteLength < 3145728) {
                       if (hasExtM3uBytes(this.response)) {
                         var abTxt = decodeUtf8(this.response);
                         reportM3u8Once(abTxt, usable(finalUrl) ? finalUrl : document.baseURI, 'XHR-AB');
                         return;
+                      }
+                      if (looksSubtitleUrl(finalUrl)) {
+                        var subAb = decodeUtf8(this.response);
+                        if (looksSubtitleText(subAb)) {
+                          reportSubtitleOnce(subAb, finalUrl, '', 'XHR-AB');
+                        }
                       }
                     }
                     if (usable(finalUrl) && looksMediaUrl(finalUrl)) {
@@ -399,7 +582,7 @@ class VideoJsBridge(
             };
           } catch (e) { }
 
-          // 4) fetch 가로채기 — 확장자에 상관없이 비-세그먼트 소형 응답에서 #EXTM3U 포착
+          // 4) fetch 가로채기 — 확장자에 상관없이 비-세그먼트 소형 응답에서 #EXTM3U 및 자막 포착
           try {
             if (window.fetch) {
               var origFetch = window.fetch;
@@ -413,12 +596,23 @@ class VideoJsBridge(
                     var finalUrl = (resp && resp.url) ? resp.url : reqUrl;
                     if (!looksLikeSegment(finalUrl)) {
                       var cl = parseInt(resp.headers && resp.headers.get('content-length') || '0', 10);
-                      if (!cl || cl < 1572864) {
+                      if (!cl || cl < 3145728) {
                         resp.clone().arrayBuffer().then(function (ab) {
-                          if (ab && ab.byteLength >= 7 && ab.byteLength < 1572864 && hasExtM3uBytes(ab)) {
+                          if (!ab || ab.byteLength < 7 || ab.byteLength >= 3145728) return;
+                          if (hasExtM3uBytes(ab)) {
                             reportM3u8Once(decodeUtf8(ab), usable(finalUrl) ? finalUrl : document.baseURI, 'fetch');
-                          } else if (usable(finalUrl) && looksMediaUrl(finalUrl)) {
-                            bridge.onHookedUrl(finalUrl, 'media');
+                          } else {
+                            var ct = (resp.headers && resp.headers.get('content-type') || '').toLowerCase();
+                            var mayBeText = looksSubtitleUrl(finalUrl) ||
+                              ct.indexOf('text/') >= 0 || ct.indexOf('json') >= 0 ||
+                              ct.indexOf('vtt') >= 0 || ct.indexOf('subrip') >= 0 ||
+                              ct.indexOf('octet-stream') >= 0 || ct === '';
+                            if (mayBeText) {
+                              inspectResponseForSubtitles(decodeUtf8(ab), finalUrl, 'fetch');
+                            }
+                            if (usable(finalUrl) && looksMediaUrl(finalUrl)) {
+                              bridge.onHookedUrl(finalUrl, 'media');
+                            }
                           }
                         }).catch(function () { });
                       }
@@ -625,6 +819,72 @@ class VideoJsBridge(
             return docs;
           }
 
+          function fmtVttTime(sec) {
+            if (!isFinite(sec) || sec < 0) sec = 0;
+            var totalMs = Math.round(sec * 1000);
+            var h = Math.floor(totalMs / 3600000);
+            var m = Math.floor((totalMs % 3600000) / 60000);
+            var s = Math.floor((totalMs % 60000) / 1000);
+            var ms = totalMs % 1000;
+            function p2(n) { return n < 10 ? '0' + n : '' + n; }
+            function p3(n) { return n < 10 ? '00' + n : (n < 100 ? '0' + n : '' + n); }
+            return p2(h) + ':' + p2(m) + ':' + p2(s) + '.' + p3(ms);
+          }
+
+          // <video> 안의 <track src> 및 메모리에 올라온 video.textTracks.cues를 포착한다.
+          function scanSubtitlesInDocs(docs) {
+            for (var d = 0; d < docs.length; d++) {
+              try {
+                var curDoc = docs[d].doc;
+                var base = curDoc.baseURI || document.baseURI;
+                var trackEls = curDoc.querySelectorAll('track');
+                for (var ti = 0; ti < trackEls.length; ti++) {
+                  var tr = trackEls[ti];
+                  var kind = (tr.getAttribute('kind') || '').toLowerCase();
+                  if (kind && kind !== 'subtitles' && kind !== 'captions') continue;
+                  var tsrc = tr.getAttribute('src') || tr.src || '';
+                  var tlang = tr.getAttribute('srclang') || tr.getAttribute('label') || '';
+                  if (usable(tsrc)) {
+                    var absTrack = absolute(tsrc, base);
+                    if (!reportedSubUrls[absTrack]) {
+                      reportedSubUrls[absTrack] = 1;
+                      bridge.onSubtitleUrl(absTrack, tlang, 'track');
+                    }
+                  }
+                }
+                var vids = curDoc.querySelectorAll('video');
+                for (var vi = 0; vi < vids.length; vi++) {
+                  var tt = vids[vi].textTracks;
+                  if (!tt) continue;
+                  for (var k = 0; k < tt.length; k++) {
+                    var track = tt[k];
+                    if (!track) continue;
+                    var tk = (track.kind || '').toLowerCase();
+                    if (tk && tk !== 'subtitles' && tk !== 'captions') continue;
+                    var cues = track.cues;
+                    if (!cues || cues.length < 2) continue;
+                    var out = ['WEBVTT', ''];
+                    for (var ci = 0; ci < cues.length; ci++) {
+                      var c = cues[ci];
+                      if (!c) continue;
+                      var txt = (typeof c.text === 'string' && c.text) ? c.text : '';
+                      if (!txt && c.getCueAsHTML) {
+                        try { txt = (c.getCueAsHTML().textContent || '').trim(); } catch (e) { }
+                      }
+                      if (!txt) continue;
+                      out.push(fmtVttTime(c.startTime) + ' --> ' + fmtVttTime(c.endTime));
+                      out.push(txt);
+                      out.push('');
+                    }
+                    if (out.length > 4) {
+                      reportSubtitleOnce(out.join('\n'), base, track.language || track.label || '', 'textTracks');
+                    }
+                  }
+                }
+              } catch (e) { }
+            }
+          }
+
           // 페이지 시작부터 기록된 초기 XHR/fetch 요청 중 세그먼트가 아닌 후보를 프로브한다.
           function probeInitialNetworkEntries(docs) {
             for (var d = 0; d < docs.length; d++) {
@@ -632,9 +892,14 @@ class VideoJsBridge(
               if (!w.performance || !w.performance.getEntriesByType) continue;
               var entries = w.performance.getEntriesByType('resource') || [];
               var sent = 0;
-              for (var e = 0; e < entries.length && sent < 25; e++) {
+              for (var e = 0; e < entries.length && sent < 30; e++) {
                 var name = entries[e].name || '';
-                if (!usable(name) || looksLikeSegment(name)) continue;
+                if (!usable(name)) continue;
+                if (looksSubtitleUrl(name)) {
+                  reportSubtitleUrlOnce(name, '', 'perf');
+                  continue;
+                }
+                if (looksLikeSegment(name)) continue;
                 var initType = (entries[e].initiatorType || '').toLowerCase();
                 if (looksMediaUrl(name)) {
                   bridge.onHookedUrl(name, 'media');
@@ -654,6 +919,8 @@ class VideoJsBridge(
             var visibleCount = 0;
             var hasBlobVideo = false;
             var docs = collectDocs();
+
+            scanSubtitlesInDocs(docs);
 
             for (var d = 0; d < docs.length; d++) {
               var curDoc = docs[d].doc;
@@ -754,16 +1021,23 @@ class VideoJsBridge(
           window.__vdlForceRescan = function () {
             lastKey = '';
             reportedHashes = {};
+            reportedSubHashes = {};
+            reportedSubUrls = {};
             inspectedBlobVideos = false;
-            // 이미 잡았던 인라인 플레이리스트(Blob 등)는 페이지가 다시 만들지 않으므로 그대로 다시 올린다.
+            // 이미 잡았던 인라인 플레이리스트·자막은 페이지가 다시 만들지 않으므로 그대로 다시 올린다.
             try {
               for (var cp = 0; cp < capturedPlaylists.length; cp++) {
                 var c = capturedPlaylists[cp];
                 bridge.onInlineM3u8(c.txt, c.base, c.src + '+재스캔');
               }
+              for (var cs = 0; cs < capturedSubtitles.length; cs++) {
+                var sc = capturedSubtitles[cs];
+                bridge.onInlineSubtitle(sc.txt, sc.url, sc.lang, sc.src + '+재스캔');
+              }
             } catch (e) { }
             try {
               var docs = collectDocs();
+              scanSubtitlesInDocs(docs);
               for (var d = 0; d < docs.length; d++) {
                 inspectPlayerObjects(docs[d].win, docs[d].doc);
               }
@@ -772,14 +1046,25 @@ class VideoJsBridge(
               var scripts = document.querySelectorAll('script');
               var re = /https?:\/\/[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?/gi;
               var found = 0;
+              var subFound = 0;
               for (var si = 0; si < scripts.length && found < 20; si++) {
                 var st = scripts[si].textContent || '';
-                if (!st || (st.indexOf('m3u8') < 0 && st.indexOf('mp4') < 0)) continue;
+                if (!st) continue;
                 var norm = st.split('\\/').join('/');
-                var matches = norm.match(re) || [];
-                for (var x = 0; x < matches.length && found < 20; x++) {
-                  bridge.onHookedUrl(matches[x], 'media');
-                  found++;
+                if (st.indexOf('m3u8') >= 0 || st.indexOf('mp4') >= 0) {
+                  var matches = norm.match(re) || [];
+                  for (var x = 0; x < matches.length && found < 20; x++) {
+                    bridge.onHookedUrl(matches[x], 'media');
+                    found++;
+                  }
+                }
+                if (subFound < 10 && (st.indexOf('.vtt') >= 0 || st.indexOf('.srt') >= 0 ||
+                    st.indexOf('.ass') >= 0 || st.indexOf('.smi') >= 0)) {
+                  var subMatches = norm.match(subJsonUrlRe) || [];
+                  for (var sx = 0; sx < subMatches.length && subFound < 10; sx++) {
+                    reportSubtitleUrlOnce(subMatches[sx], '', 'script');
+                    subFound++;
+                  }
                 }
               }
             } catch (err) { }
@@ -819,8 +1104,9 @@ class VideoJsBridge(
         val DIAGNOSE_PAGE_JS = """
         (function () {
           try {
-            var segRe = /(?:[_\/-]\d{3,6}\.(?:ts|m4s|jpg|jpeg|png|gif|aac|mp4)|\.(?:ts|m4s|vtt|key))(?:[?#]|$)/i;
+            var segRe = /(?:[_\/-]\d{3,6}\.(?:ts|m4s|jpg|jpeg|png|gif|aac|mp4)|\.(?:ts|m4s|key))(?:[?#]|$)/i;
             var vids = [];
+            var tracks = [];
             var vNodes = document.querySelectorAll('video');
             for (var i = 0; i < vNodes.length && i < 10; i++) {
               var v = vNodes[i];
@@ -831,6 +1117,18 @@ class VideoJsBridge(
                 drm: !!v.mediaKeys,
                 err: v.error ? v.error.code : 0
               });
+              if (v.textTracks) {
+                for (var ti = 0; ti < v.textTracks.length && tracks.length < 10; ti++) {
+                  var tt = v.textTracks[ti];
+                  tracks.push('textTrack[' + (tt.kind || '?') + '/' + (tt.language || tt.label || '?') + '/' +
+                    (tt.mode || '?') + '] cues=' + (tt.cues ? tt.cues.length : 0));
+                }
+              }
+            }
+            var tNodes = document.querySelectorAll('track');
+            for (var tn = 0; tn < tNodes.length && tracks.length < 12; tn++) {
+              var tsrc = tNodes[tn].getAttribute('src') || '';
+              if (tsrc) tracks.push('<track src=' + tsrc.slice(0, 140) + '>');
             }
             var frames = [];
             var fNodes = document.querySelectorAll('iframe');
@@ -852,10 +1150,12 @@ class VideoJsBridge(
                   continue;
                 }
                 var nl = n.toLowerCase();
-                if (res.length < 12 &&
+                if (res.length < 14 &&
                     (t === 'video' || t === 'audio' || t === 'xmlhttprequest' || t === 'fetch' ||
                      nl.indexOf('m3u8') >= 0 || nl.indexOf('mp4') >= 0 || nl.indexOf('hls') >= 0 ||
-                     nl.indexOf('play') >= 0 || nl.indexOf('stream') >= 0)) {
+                     nl.indexOf('play') >= 0 || nl.indexOf('stream') >= 0 ||
+                     nl.indexOf('.vtt') >= 0 || nl.indexOf('.srt') >= 0 || nl.indexOf('.ass') >= 0 ||
+                     nl.indexOf('.smi') >= 0 || nl.indexOf('sub') >= 0)) {
                   res.push(t + ': ' + n.slice(0, 150));
                 }
               }
@@ -873,6 +1173,7 @@ class VideoJsBridge(
               readyState: document.readyState || '',
               players: players.join(',') || '기본/번들',
               videos: vids,
+              tracks: tracks,
               iframes: frames,
               resources: res
             });

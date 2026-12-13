@@ -10,6 +10,7 @@ import com.aiutil.videodownloader.browser.BrowserTab
 import com.aiutil.videodownloader.browser.SiteDiagnostics
 import com.aiutil.videodownloader.data.DetectionStore
 import com.aiutil.videodownloader.download.HlsDownloader
+import com.aiutil.videodownloader.download.InlineSubtitleRegistry
 import com.aiutil.videodownloader.model.DetectedVideo
 import com.aiutil.videodownloader.model.DownloadHistoryEntry
 import com.aiutil.videodownloader.model.HlsVariant
@@ -43,6 +44,10 @@ class BrowserViewModel : ViewModel() {
         val isEstimate: Boolean,
         /** 마스터 없이 비디오 단일 트랙만 잡혔을 때 같은 미디어 ID의 오디오 트랙을 짝짓는다. */
         val fallbackAudioUrl: String? = null,
+        /** 웹 페이지 플레이어에서 포착한 자막 주소(HLS 마스터에 자막이 없을 때 자동 연결). */
+        val fallbackSubtitleUrl: String? = null,
+        /** 확인 시트에 보여줄 포착 자막 안내 문구. */
+        val subtitleLabel: String? = null,
     )
 
     var addressText by mutableStateOf("")
@@ -158,6 +163,9 @@ class BrowserViewModel : ViewModel() {
         val plan = downloadPlan ?: return
         downloadPlan = null
 
+        val pageSubUrl = plan.fallbackSubtitleUrl
+            ?: InlineSubtitleRegistry.bestForPage(plan.source.pageUrl)?.url
+
         if (plan.variants.isEmpty()) {
             enqueue(
                 url = plan.source.url,
@@ -165,6 +173,7 @@ class BrowserViewModel : ViewModel() {
                 kind = plan.kind,
                 source = plan.source,
                 audioUrl = plan.fallbackAudioUrl,
+                subtitleUrl = pageSubUrl,
             )
             return
         }
@@ -177,7 +186,8 @@ class BrowserViewModel : ViewModel() {
             source = plan.source,
             // 영상과 소리가 따로 오는 스트림이면 소리 주소도 함께 넘긴다.
             audioUrl = chosen.variant.audioUrl,
-            subtitleUrl = chosen.variant.subtitleUrl,
+            // HLS 마스터 자막이 없으면 페이지에서 포착한 웹 자막을 자동으로 함께 저장한다.
+            subtitleUrl = chosen.variant.subtitleUrl ?: pageSubUrl,
         )
     }
 
@@ -187,6 +197,7 @@ class BrowserViewModel : ViewModel() {
 
     /** 받기 전에 보여줄 정보(파일명·용량·화질 수)를 모은다. */
     private fun preparePlan(video: DetectedVideo) {
+        val pageSub = InlineSubtitleRegistry.bestForPage(video.pageUrl)
         when (video.kind) {
             MediaKind.MP4 -> {
                 downloadPlan = DownloadPlan(
@@ -197,6 +208,8 @@ class BrowserViewModel : ViewModel() {
                     variants = emptyList(),
                     durationSec = 0.0,
                     isEstimate = false,
+                    fallbackSubtitleUrl = pageSub?.url,
+                    subtitleLabel = formatCapturedSubtitleLabel(pageSub),
                 )
             }
 
@@ -256,6 +269,7 @@ class BrowserViewModel : ViewModel() {
 
     private suspend fun buildHlsPlan(video: DetectedVideo): DownloadPlan {
         val fileName = Names.buildFileName(video.displayName, video.url, MediaKind.HLS)
+        val pageSub = InlineSubtitleRegistry.bestForPage(video.pageUrl)
 
         return when (val resolved = HlsDownloader.resolve(video.url, video.headers)) {
             is HlsDownloader.Resolved.Variants -> {
@@ -264,6 +278,13 @@ class BrowserViewModel : ViewModel() {
                 }
                 // 목록은 비트레이트 내림차순이라 0번이 가장 좋은 화질이다.
                 selectedVariantIndex = 0
+                val hlsSubLang = options.firstOrNull()?.variant?.subtitleLang
+                val hasHlsSub = options.any { !it.variant.subtitleUrl.isNullOrBlank() }
+                val subLabel = when {
+                    hasHlsSub -> "HLS 자막 함께 저장 (${hlsSubLang ?: "원본"})"
+                    pageSub != null -> formatCapturedSubtitleLabel(pageSub)
+                    else -> null
+                }
                 DownloadPlan(
                     source = video,
                     fileName = fileName,
@@ -272,6 +293,8 @@ class BrowserViewModel : ViewModel() {
                     variants = options,
                     durationSec = resolved.durationSec,
                     isEstimate = true,
+                    fallbackSubtitleUrl = pageSub?.url,
+                    subtitleLabel = subLabel,
                 )
             }
 
@@ -284,7 +307,19 @@ class BrowserViewModel : ViewModel() {
                 durationSec = resolved.playlist.totalDurationSec,
                 isEstimate = true,
                 fallbackAudioUrl = findMatchingAudioUrl(video.url),
+                fallbackSubtitleUrl = pageSub?.url,
+                subtitleLabel = formatCapturedSubtitleLabel(pageSub),
             )
+        }
+    }
+
+    private fun formatCapturedSubtitleLabel(sub: InlineSubtitleRegistry.CapturedSubtitle?): String? {
+        if (sub == null) return null
+        val lang = if (sub.isKorean) "한국어" else (sub.langHint ?: "웹 자막")
+        return if (sub.cueCount > 0) {
+            "웹 자막 함께 저장 ($lang · ${sub.cueCount}줄)"
+        } else {
+            "웹 자막 함께 저장 ($lang)"
         }
     }
 

@@ -337,7 +337,9 @@ class DownloadManagerCore(
                             }
                         },
                         onAudioReady = { audioFile ->
-                            App.translator.startEarlyForAudio(id, audioFile, item.title)
+                            if (item.subtitleUrl.isNullOrBlank()) {
+                                App.translator.startEarlyForAudio(id, audioFile, item.title)
+                            }
                         },
                     )
                     publishHls(id, part, outcome)
@@ -436,7 +438,8 @@ class DownloadManagerCore(
             fileName = fileName,
         )
         finished?.let { Notifications.showCompleted(appContext, it) }
-        if (App.settings.autoPreTranslate.value) {
+        val hasWebSubtitle = !finished?.subtitleUrl.isNullOrBlank()
+        if (App.settings.autoPreTranslate.value || hasWebSubtitle) {
             finished?.let { App.translator.enqueueOrFinalize(it) }
         } else {
             PreTranslateTrigger.enqueue(appContext, saved.uri, saved.displayPath, fileName)

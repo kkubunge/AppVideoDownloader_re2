@@ -6,6 +6,7 @@ import com.aiutil.videodownloader.core.DohResolver
 import com.aiutil.videodownloader.core.Http
 import com.aiutil.videodownloader.core.SiteAccessManager
 import com.aiutil.videodownloader.download.HlsDownloader
+import com.aiutil.videodownloader.download.InlineSubtitleRegistry
 import com.aiutil.videodownloader.model.MediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -89,6 +90,13 @@ object SiteDiagnostics {
                     }
                 }
 
+                val tracks = root.optJSONArray("tracks")
+                if (tracks != null && tracks.length() > 0) {
+                    for (i in 0 until tracks.length()) {
+                        DebugLog.log("진단", "자막트랙#${i + 1}: ${tracks.optString(i)}")
+                    }
+                }
+
                 if (iframes != null) {
                     for (i in 0 until iframes.length()) {
                         DebugLog.log("진단", "iframe#${i + 1}: ${iframes.optString(i)}")
@@ -96,13 +104,24 @@ object SiteDiagnostics {
                 }
 
                 if (resources != null && resources.length() > 0) {
-                    for (i in 0 until minOf(resources.length(), 13)) {
+                    for (i in 0 until minOf(resources.length(), 15)) {
                         DebugLog.log("진단", "리소스#${i + 1}: ${resources.optString(i)}")
                     }
                 }
             }.onFailure {
                 DebugLog.log("진단", "DOM 결과 해석 실패: ${it.message}")
             }
+        }
+
+        val capturedSubs = InlineSubtitleRegistry.listForPage(tab.url)
+        if (capturedSubs.isNotEmpty()) {
+            DebugLog.log("진단", "포착된 웹 자막: ${capturedSubs.size}개")
+            capturedSubs.take(4).forEachIndexed { idx, sub ->
+                val lang = if (sub.isKorean) "한국어" else (sub.langHint ?: "미상")
+                DebugLog.log("진단", "웹자막#${idx + 1}: [${sub.sourceHint}] $lang · ${sub.cueCount}줄 · ${sub.url.take(120)}")
+            }
+        } else {
+            DebugLog.log("진단", "포착된 웹 자막: 없음")
         }
 
         if (drmDetected) {

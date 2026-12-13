@@ -8,6 +8,7 @@ import com.aiutil.videodownloader.App
 import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.core.Http
 import com.aiutil.videodownloader.data.DownloadStore
+import com.aiutil.videodownloader.download.InlineSubtitleRegistry
 import com.aiutil.videodownloader.download.M3u8Parser
 import com.aiutil.videodownloader.download.MediaStoreSaver
 import com.aiutil.videodownloader.model.DownloadItem
@@ -53,6 +54,7 @@ class DownloadTranslateManager(
         val outputUri: String?,
         val subtitleUrl: String?,
         val headers: Map<String, String>,
+        val forceAi: Boolean = false,
     )
 
     private data class EarlyAudioOutcome(
@@ -134,7 +136,8 @@ class DownloadTranslateManager(
     }
 
     fun enqueueOrFinalize(item: DownloadItem, force: Boolean = false) {
-        if (!force && !App.settings.autoPreTranslate.value) return
+        val hasSubtitleUrl = !item.subtitleUrl.isNullOrBlank()
+        if (!force && !hasSubtitleUrl && !App.settings.autoPreTranslate.value) return
         if (!item.outputUri.isNullOrBlank() && !MediaStoreSaver.exists(appContext, item.outputUri)) {
             cancelFor(item.id)
             store.remove(item.id)
@@ -147,7 +150,7 @@ class DownloadTranslateManager(
                 it.copy(
                     translateStatus = TranslateStatus.QUEUED,
                     translateProgress = 0f,
-                    translateMessage = "AI 자막 대기 중…",
+                    translateMessage = if (hasSubtitleUrl) "웹 자막 저장 대기 중…" else "AI 자막 대기 중…",
                 )
             } else it
         }
@@ -158,6 +161,7 @@ class DownloadTranslateManager(
                 outputUri = item.outputUri,
                 subtitleUrl = item.subtitleUrl,
                 headers = item.headers,
+                forceAi = force,
             )
         )
     }
@@ -258,12 +262,24 @@ class DownloadTranslateManager(
             return
         }
 
-        // 1순위: HLS/웹 원본 자막 트랙이 있으면 1~3초 만에 다운로드·번역
+        // 1순위: 웹 플레이어/HLS 원본 자막이 있으면 1초 만에 바로 저장(한국어면 그대로, 외국어면 번역)
         if (!req.subtitleUrl.isNullOrBlank()) {
             val handled = runCatching {
                 processSubtitleUrl(req)
             }.getOrDefault(false)
             if (handled) return
+        }
+
+        // 자동 AI 자막이 꺼져 있고 사용자가 수동 요청하지 않았으면 음성인식 파이프라인으로 넘어가지 않는다.
+        if (!req.forceAi && !App.settings.autoPreTranslate.value) {
+            store.update(req.downloadId) {
+                it.copy(
+                    translateStatus = TranslateStatus.NONE,
+                    translateProgress = 0f,
+                    translateMessage = null,
+                )
+            }
+            return
         }
 
         // 2순위: 완전 무료 온디바이스 (Silero VAD + SenseVoice + ML Kit)
@@ -316,41 +332,89 @@ class DownloadTranslateManager(
 
     private suspend fun processSubtitleUrl(req: TranslateRequest): Boolean {
         val url = req.subtitleUrl ?: return false
-        updateProgress(req.downloadId, req.fileName, TranslateStatus.RUNNING, 0.2f, "원본 자막 확인 중…")
+        updateProgress(req.downloadId, req.fileName, TranslateStatus.RUNNING, 0.2f, "웹 원본 자막 확인 중…")
 
-        val rawText = withContext(Dispatchers.IO) {
-            val body = fetchText(url, req.headers) ?: return@withContext ""
-            if (body.contains("#EXTM3U")) {
-                val media = M3u8Parser.parseMedia(body, url)
-                val sb = StringBuilder()
-                for (seg in media.segments) {
-                    fetchText(seg.url, req.headers)?.let { part ->
-                        sb.append(part).append('\n')
+        // 먼저 브라우저에서 이미 확보해 둔 본문(InlineSubtitleRegistry)을 확인하고, 없으면 네트워크로 받는다.
+        val rawText = InlineSubtitleRegistry.getSrtText(url)
+            ?: withContext(Dispatchers.IO) {
+                if (InlineSubtitleRegistry.isInlineUrl(url)) return@withContext ""
+                val body = fetchText(url, req.headers) ?: return@withContext ""
+                if (body.contains("#EXTM3U")) {
+                    val media = M3u8Parser.parseMedia(body, url)
+                    val sb = StringBuilder()
+                    for (seg in media.segments) {
+                        fetchText(seg.url, req.headers)?.let { part ->
+                            sb.append(part).append('\n')
+                        }
                     }
+                    sb.toString()
+                } else {
+                    body
                 }
-                sb.toString()
-            } else {
-                body
             }
-        }
         if (rawText.isBlank()) return false
 
-        val cues = SubtitleUtil.parseVttOrSrt(rawText)
+        val cues = SubtitleUtil.parseAny(rawText)
         if (cues.isEmpty()) return false
+        if (isCanceledOrRemoved(req.downloadId, req.outputUri)) return true
 
-        val sample = cues.take(5).joinToString(" ") { it.originalText }
-        val lang = translator.detectSourceLanguage(sample)
-        if (!LanguageFilter.isAllowedSourceLanguage(lang)) {
-            markSkipped(req.downloadId, req.fileName, "원본 자막 언어($lang)는 번역 대상(일·중·영)이 아님")
+        // 이미 한국어 자막이면 AI 번역 없이 원본 그대로 .ko.srt로 즉시 저장한다.
+        if (SubtitleUtil.looksLikeKorean(cues)) {
+            val srt = SubtitleUtil.toSrt(cues, useTranslated = false)
+            val savedUri = MediaStoreSaver.saveOrUpdateSubtitle(
+                context = appContext,
+                existingUri = null,
+                baseVideoFileName = req.fileName,
+                targetLang = "ko",
+                srtContent = srt,
+            )
+            saveSubtitleUri(req.downloadId, savedUri)
+            markCompletedWithMessage(req.downloadId, req.fileName, "웹 한국어 자막 저장 완료 (${cues.size}줄)")
             return true
         }
 
-        updateProgress(req.downloadId, req.fileName, TranslateStatus.RUNNING, 0.5f, "원본 자막(${cues.size}줄) 번역 중…")
+        val sample = cues.take(8).joinToString(" ") { it.originalText }
+        val lang = translator.detectSourceLanguage(sample)
+        if (lang == "ko") {
+            val srt = SubtitleUtil.toSrt(cues, useTranslated = false)
+            val savedUri = MediaStoreSaver.saveOrUpdateSubtitle(
+                context = appContext,
+                existingUri = null,
+                baseVideoFileName = req.fileName,
+                targetLang = "ko",
+                srtContent = srt,
+            )
+            saveSubtitleUri(req.downloadId, savedUri)
+            markCompletedWithMessage(req.downloadId, req.fileName, "웹 한국어 자막 저장 완료 (${cues.size}줄)")
+            return true
+        }
+
+        val shouldTranslate = (req.forceAi || App.settings.autoPreTranslate.value) &&
+            LanguageFilter.isAllowedSourceLanguage(lang)
+
+        if (!shouldTranslate) {
+            // 번역 대상 외 언어라도 웹 원본 자막은 그대로 함께 저장해 둔다.
+            val srt = SubtitleUtil.toSrt(cues, useTranslated = false)
+            val suffix = lang.takeIf { it.isNotBlank() && it != "und" } ?: "orig"
+            val savedUri = MediaStoreSaver.saveOrUpdateSubtitle(
+                context = appContext,
+                existingUri = null,
+                baseVideoFileName = req.fileName,
+                targetLang = suffix,
+                srtContent = srt,
+            )
+            saveSubtitleUri(req.downloadId, savedUri)
+            markCompletedWithMessage(req.downloadId, req.fileName, "웹 원본 자막 저장 완료 (${cues.size}줄)")
+            return true
+        }
+
+        updateProgress(req.downloadId, req.fileName, TranslateStatus.RUNNING, 0.5f, "웹 자막(${cues.size}줄) 번역 중…")
         val geminiKey = App.settings.geminiApiKey.value
         val translatedTexts = translator.translateBatch(
             inputs = cues.map { HybridTextTranslator.LineInput(it.originalText, lang) },
             geminiApiKey = geminiKey,
         )
+        if (isCanceledOrRemoved(req.downloadId, req.outputUri)) return true
         val merged = cues.mapIndexed { idx, cue ->
             cue.copy(translatedText = translatedTexts.getOrNull(idx)?.ifBlank { cue.originalText } ?: cue.originalText)
         }
@@ -363,8 +427,19 @@ class DownloadTranslateManager(
             srtContent = srt,
         )
         saveSubtitleUri(req.downloadId, savedUri)
-        markCompleted(req.downloadId, req.fileName, merged.size)
+        markCompletedWithMessage(req.downloadId, req.fileName, "웹 자막 한국어 번역 완료 (${merged.size}줄)")
         return true
+    }
+
+    private fun markCompletedWithMessage(downloadId: String, fileName: String, message: String) {
+        DebugLog.log("AI자막", "$fileName · $message")
+        store.update(downloadId) {
+            it.copy(
+                translateStatus = TranslateStatus.COMPLETED,
+                translateProgress = 1f,
+                translateMessage = message,
+            )
+        }
     }
 
     private fun saveSubtitleUri(downloadId: String, uri: Uri?) {

@@ -12,7 +12,10 @@ import android.webkit.WebViewClient
 import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.core.Http
 import com.aiutil.videodownloader.data.DetectionStore
+import com.aiutil.videodownloader.download.InlineSubtitleRegistry
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * 한 탭의 모든 요청을 지켜보는 WebViewClient.
@@ -152,6 +155,39 @@ class SnifferWebViewClient(
                     if (k.lowercase() in FORWARDED_HEADERS) put(k, v)
                 }
                 putAll(downloadHeaders(url))
+            }
+            if (InlineSubtitleRegistry.looksLikeSubtitleUrl(url)) {
+                val pageUrlSnapshot = currentUrl
+                if (InlineSubtitleRegistry.get(url)?.cueCount?.let { it > 0 } != true &&
+                    detections.markInspected("sub:$url")
+                ) {
+                    InlineSubtitleRegistry.registerUrlCandidate(
+                        subtitleUrl = url,
+                        pageUrl = pageUrlSnapshot,
+                        sourceHint = "네트워크",
+                    )
+                    scope.launch(Dispatchers.IO) {
+                        val body = runCatching {
+                            val req = Http.requestBuilder(url, headers).get().build()
+                            Http.probeClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) return@use null
+                                val len = resp.body?.contentLength() ?: -1L
+                                if (len > 4 * 1024 * 1024L) return@use null
+                                resp.body?.string()
+                            }
+                        }.getOrNull() ?: return@launch
+                        val saved = InlineSubtitleRegistry.registerText(
+                            rawText = body,
+                            rawSourceUrl = url,
+                            pageUrl = pageUrlSnapshot,
+                            sourceHint = "네트워크",
+                        )
+                        if (saved != null) {
+                            val lang = if (saved.isKorean) "한국어" else (saved.langHint ?: "미상")
+                            DebugLog.log("자막감지", "웹 자막 포착(네트워크 · $lang · ${saved.cueCount}줄) · ${url.take(110)}")
+                        }
+                    }
+                }
             }
             VideoSniffer.offer(
                 scope = scope,
