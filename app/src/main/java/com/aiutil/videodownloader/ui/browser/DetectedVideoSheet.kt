@@ -132,7 +132,8 @@ fun DetectedVideoSheet(
 }
 
 /** 목록 어디서든 같은 방식으로 주소를 맞춰 보기 위한 정규화. */
-fun normalizeUrl(url: String): String = url.substringBefore('#').trimEnd('/')
+fun normalizeUrl(url: String): String =
+    com.aiutil.videodownloader.data.DownloadHistoryStore.normalizeMediaKey(url)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
