@@ -2,13 +2,16 @@ package com.aiutil.videodownloader.browser
 
 import android.graphics.Bitmap
 import android.net.http.SslError
+import android.os.Build
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.RequiresApi
 import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.core.Http
 import com.aiutil.videodownloader.data.DetectionStore
@@ -30,6 +33,8 @@ class SnifferWebViewClient(
     private val onLoadingChanged: (Boolean) -> Unit,
     /** 페이지가 자리를 잡았을 때. 보던 위치를 되돌리는 데 쓴다. */
     private val onPageSettled: (String) -> Unit = {},
+    /** 시스템 메모리 부족 등으로 WebView 렌더러 프로세스가 종료됐을 때 자동 복구 콜백. */
+    private val onRendererGone: () -> Unit = {},
 ) : WebViewClient() {
 
     @Volatile
@@ -121,6 +126,16 @@ class SnifferWebViewClient(
         }
         DebugLog.log("브라우저", summary)
         handler.cancel()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        DebugLog.log(
+            "브라우저",
+            "웹뷰 렌더러 종료(didCrash=${detail.didCrash()}) · 자동 복구 진행 · ${currentUrl.take(100)}",
+        )
+        onRendererGone()
+        return true
     }
 
     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {

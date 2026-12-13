@@ -34,7 +34,7 @@ import kotlin.coroutines.resume
  */
 class BrowserTab(
     val id: String,
-    context: Context,
+    private val context: Context,
     restoredUrl: String? = null,
     restoredTitle: String? = null,
     restoredHistory: List<String> = emptyList(),
@@ -106,40 +106,37 @@ class BrowserTab(
     val displayTitle: String
         get() = title.ifBlank { hostOf(url) }.ifBlank { "새 탭" }
 
-    val client: SnifferWebViewClient
-    val webView: WebView
-
-    init {
-        val snifferClient = SnifferWebViewClient(
-            scope = scope,
-            detections = detections,
-            onNavigate = { navigatedUrl, back ->
-                // about:blank은 '빈 탭'을 뜻한다. 주소로 보이면 시작 화면이 가려진다.
-                url = if (navigatedUrl == BLANK_PAGE) "" else navigatedUrl
-                canGoBack = (!clearHistoryOnNextFinish && back) || restoredBackStack.isNotEmpty()
-                canGoForward = !clearHistoryOnNextFinish && webView.canGoForward()
-                onStateChanged()
-            },
-            onLoadingChanged = { loading ->
-                isLoading = loading
-                if (loading) {
-                    scrollY = 0
-                } else {
-                    progress = 100
-                    scrollY = webView.scrollY.coerceAtLeast(0)
-                    if (clearHistoryOnNextFinish) {
-                        clearHistoryOnNextFinish = false
-                        webView.clearHistory()
-                        canGoBack = webView.canGoBack() || restoredBackStack.isNotEmpty()
-                    }
-                    canGoForward = webView.canGoForward()
+    val client: SnifferWebViewClient = SnifferWebViewClient(
+        scope = scope,
+        detections = detections,
+        onNavigate = { navigatedUrl, back ->
+            // about:blank은 '빈 탭'을 뜻한다. 주소로 보이면 시작 화면이 가려진다.
+            url = if (navigatedUrl == BLANK_PAGE) "" else navigatedUrl
+            canGoBack = (!clearHistoryOnNextFinish && back) || restoredBackStack.isNotEmpty()
+            canGoForward = !clearHistoryOnNextFinish && webView.canGoForward()
+            onStateChanged()
+        },
+        onLoadingChanged = { loading ->
+            isLoading = loading
+            if (loading) {
+                scrollY = 0
+            } else {
+                progress = 100
+                scrollY = webView.scrollY.coerceAtLeast(0)
+                if (clearHistoryOnNextFinish) {
+                    clearHistoryOnNextFinish = false
+                    webView.clearHistory()
+                    canGoBack = webView.canGoBack() || restoredBackStack.isNotEmpty()
                 }
-            },
-            onPageSettled = ::restoreScrollIfReturning,
-        )
-        client = snifferClient
-        webView = createWebView(context, snifferClient)
-    }
+                canGoForward = webView.canGoForward()
+            }
+        },
+        onPageSettled = ::restoreScrollIfReturning,
+        onRendererGone = ::recoverFromRendererCrash,
+    )
+
+    var webView by mutableStateOf(createWebView(context, client))
+        private set
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     private fun createWebView(context: Context, snifferClient: SnifferWebViewClient): WebView =
@@ -445,6 +442,36 @@ class BrowserTab(
                 }.getOrDefault(raw.orEmpty())
                 if (cont.isActive) cont.resume(decoded)
             }
+        }
+    }
+
+    /** 탭이 전면에 보일 때 WebView 컴포지터를 깨워 빈 화면이 남지 않게 한다. */
+    fun onTabForegrounded() {
+        if (destroyed) return
+        webView.onResume()
+        webView.visibility = android.view.View.VISIBLE
+        webView.requestLayout()
+        webView.invalidate()
+    }
+
+    /** 백그라운드 탭은 렌더링을 일시정지해 메모리 압박으로 인한 렌더러 강제 종료를 줄인다. */
+    fun onTabBackgrounded() {
+        if (destroyed) return
+        webView.onPause()
+    }
+
+    /** 시스템 메모리 부족 등으로 WebView 렌더러 프로세스가 죽었을 때 새 WebView로 자동 복구한다. */
+    private fun recoverFromRendererCrash() {
+        if (destroyed) return
+        val targetUrl = url.takeIf { it.isNotBlank() }
+        val old = webView
+        (old.parent as? ViewGroup)?.removeView(old)
+        runCatching { old.destroy() }
+
+        val fresh = createWebView(context, client)
+        webView = fresh
+        if (targetUrl != null) {
+            loadUrl(targetUrl)
         }
     }
 

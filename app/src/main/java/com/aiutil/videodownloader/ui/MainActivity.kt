@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
         App.updater.resumePendingInstallIfPermitted()
         // 외부 앱(갤러리·플레이어 등)에서 삭제한 영상이 보관함에 남지 않도록 즉시 동기화한다.
         App.downloads.pruneMissingCompletedFiles()
+        // 다른 앱에서 돌아왔을 때 WebView 컴포지터가 빈 화면으로 멈추지 않게 즉시 깨운다.
+        tabManager.activeTab?.onTabForegrounded()
     }
 
     override fun onNewIntent(intent: Intent) {

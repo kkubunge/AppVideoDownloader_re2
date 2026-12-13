@@ -122,4 +122,34 @@ class SubtitleUtilTest {
         assertEquals("https://cdn.example/ko.vtt", best!!.url)
         assertFalse(SubtitleUtil.looksLikeKorean(SubtitleUtil.parseAny(enVtt)))
     }
+
+    @Test
+    fun `InlineSubtitleRegistry ignores seekbar thumbnail sprite VTT tracks`() {
+        InlineSubtitleRegistry.clearForTest()
+        val page = "https://example.com/watch/1"
+        val spriteVtt = """
+            WEBVTT
+
+            00:00.000 --> 00:05.000
+            sprite_01.jpg#xywh=0,0,160,90
+
+            00:05.000 --> 00:10.000
+            sprite_01.jpg#xywh=160,0,160,90
+        """.trimIndent()
+
+        assertFalse(InlineSubtitleRegistry.looksLikeSubtitleUrl("https://cdn.example/thumbnails.vtt"))
+        val byUrl = InlineSubtitleRegistry.registerText(
+            rawText = spriteVtt,
+            rawSourceUrl = "https://cdn.example/thumbnails.vtt",
+            pageUrl = page,
+        )
+        val byContent = InlineSubtitleRegistry.registerText(
+            rawText = spriteVtt,
+            rawSourceUrl = "https://cdn.example/track.vtt",
+            pageUrl = page,
+        )
+        assertEquals(null, byUrl)
+        assertEquals(null, byContent)
+        assertEquals(null, InlineSubtitleRegistry.bestForPage(page))
+    }
 }

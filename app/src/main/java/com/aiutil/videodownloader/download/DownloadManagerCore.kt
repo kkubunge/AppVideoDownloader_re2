@@ -222,31 +222,38 @@ class DownloadManagerCore(
         store.removeWhere(isFailure)
     }
 
+    private val pruningMissing = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /**
      * 갤러리·파일관리자·외부 플레이어 등에서 이미 삭제된 완료 영상을 보관함 목록에서 정리한다.
      * 대기/실행 중인 AI 자막 작업도 즉시 취소하고, 남아 있는 동반 자막(`.ko.srt`)도 함께 제거한다.
      */
     fun pruneMissingCompletedFiles() {
+        if (!pruningMissing.compareAndSet(false, true)) return
         scope.launch {
-            val completed = store.items.value.filter { it.status == DownloadStatus.COMPLETED }
-            if (completed.isEmpty()) return@launch
+            try {
+                val completed = store.items.value.filter { it.status == DownloadStatus.COMPLETED }
+                if (completed.isEmpty()) return@launch
 
-            val missing = completed.filter { item ->
-                !MediaStoreSaver.exists(appContext, item.outputUri)
-            }
-            if (missing.isEmpty()) return@launch
+                val missing = completed.filter { item ->
+                    !MediaStoreSaver.exists(appContext, item.outputUri)
+                }
+                if (missing.isEmpty()) return@launch
 
-            val missingIds = missing.mapTo(HashSet()) { it.id }
-            missing.forEach { item ->
-                App.translator.cancelFor(item.id)
-                MediaStoreSaver.deleteCompanionSubtitles(
-                    appContext,
-                    item.subtitleOutputUri,
-                    item.fileName,
-                )
+                val missingIds = missing.mapTo(HashSet()) { it.id }
+                missing.forEach { item ->
+                    App.translator.cancelFor(item.id)
+                    MediaStoreSaver.deleteCompanionSubtitles(
+                        appContext,
+                        item.subtitleOutputUri,
+                        item.fileName,
+                    )
+                }
+                store.removeWhere { it.id in missingIds }
+                DebugLog.log("보관함", "기기에서 삭제된 영상 ${missingIds.size}건 자동 정리 완료")
+            } finally {
+                pruningMissing.set(false)
             }
-            store.removeWhere { it.id in missingIds }
-            DebugLog.log("보관함", "기기에서 삭제된 영상 ${missingIds.size}건 자동 정리 완료")
         }
     }
 

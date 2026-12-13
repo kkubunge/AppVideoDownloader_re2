@@ -96,10 +96,15 @@ class TabManager(private val onDownloadRequested: (DetectedVideo) -> Unit) {
     }
 
     fun select(id: String) {
-        if (_tabs.none { it.id == id }) return
-        // 이전 탭의 WebView를 화면에서 떼어내야 새 탭을 붙일 수 있다.
-        activeTab?.detachFromParent()
-        activeTabId = id
+        if (activeTabId == id) return
+        val next = _tabs.firstOrNull { it.id == id } ?: return
+        // 이전 탭은 일시정지 후 화면에서 떼어내고, 새로 선택한 탭을 깨운다.
+        activeTab?.let { prev ->
+            prev.onTabBackgrounded()
+            prev.detachFromParent()
+        }
+        activeTabId = next.id
+        next.onTabForegrounded()
         persist()
     }
 
@@ -120,6 +125,7 @@ class TabManager(private val onDownloadRequested: (DetectedVideo) -> Unit) {
         if (wasActive) {
             val next = _tabs.getOrNull(index) ?: _tabs.last()
             activeTabId = next.id
+            next.onTabForegrounded()
         }
         persist()
     }

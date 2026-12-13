@@ -1,6 +1,8 @@
 package com.aiutil.videodownloader.ui.browser
 
+import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -194,17 +196,38 @@ fun BrowserScreen(
                 StartPage(onOpen = viewModel::open, modifier = Modifier.fillMaxSize())
             } else {
                 activeTab?.let { tab ->
-                    // key를 걸어야 탭을 바꿀 때 WebView가 실제로 교체된다.
-                    key(tab.id) {
-                        AndroidView(
-                            factory = {
-                                tab.webView.also { view ->
-                                    (view.parent as? ViewGroup)?.removeView(view)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    val currentWebView = tab.webView
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                            }
+                        },
+                        update = { container ->
+                            if (container.childCount != 1 || container.getChildAt(0) !== currentWebView) {
+                                container.removeAllViews()
+                                (currentWebView.parent as? ViewGroup)?.removeView(currentWebView)
+                                container.addView(
+                                    currentWebView,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ),
+                                )
+                            }
+                            currentWebView.visibility = View.VISIBLE
+                            currentWebView.onResume()
+                            currentWebView.requestLayout()
+                            currentWebView.invalidate()
+                        },
+                        onRelease = { container ->
+                            container.removeAllViews()
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 
