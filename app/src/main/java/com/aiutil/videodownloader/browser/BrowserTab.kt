@@ -222,6 +222,21 @@ class BrowserTab(
                 VideoJsBridge.NAME,
             )
 
+            // 크로스-오리진 <iframe>(video9494.com 등) 내부 플레이어·XHR·fetch·자막까지
+            // 문서 시작 시점에 자동 후킹한다. 미지원 구형 WebView는 기존 evaluateJavascript가 폴백한다.
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+                )
+            ) {
+                runCatching {
+                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        VideoJsBridge.SCANNER_JS,
+                        setOf("*"),
+                    )
+                }
+            }
+
             // 사이트가 직접 내려주는 파일 링크(<a download>, Content-Disposition)를 가로챈다.
             setDownloadListener { downloadUrl, _, contentDisposition, mimeType, contentLength ->
                 onDownloadRequested(

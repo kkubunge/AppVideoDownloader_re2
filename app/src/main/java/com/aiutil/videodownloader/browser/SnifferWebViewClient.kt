@@ -162,14 +162,16 @@ class SnifferWebViewClient(
             val url = request.url.toString()
             val rawHeaders = request.requestHeaders.orEmpty()
             val isLikelyMediaFetch = isMediaRequestHeaders(rawHeaders)
-            val headers = buildMap<String, String> {
-                // 브라우저 헤더를 통째로 물려주면 안 된다. Accept가 text/html이면
-                // 조각 대신 HTML을 돌려주는 CDN이 있고, Accept-Encoding을 직접 넘기면
-                // OkHttp가 압축을 풀어 주지 않아 파일이 깨진다.
-                rawHeaders.forEach { (k, v) ->
-                    if (k.lowercase() in FORWARDED_HEADERS) put(k, v)
-                }
+            val headers = LinkedHashMap<String, String>().apply {
+                // 기본 헤더를 먼저 깔고, 브라우저가 실제 요청(특히 크로스-오리진 iframe)에 실은
+                // Referer·Origin·Cookie·Authorization 헤더가 있으면 그것을 우선 보존한다.
                 putAll(downloadHeaders(url))
+                rawHeaders.forEach { (k, v) ->
+                    if (k.lowercase() in FORWARDED_HEADERS && v.isNotBlank()) {
+                        keys.removeAll { it.equals(k, ignoreCase = true) }
+                        put(k, v)
+                    }
+                }
             }
             if (InlineSubtitleRegistry.looksLikeSubtitleUrl(url)) {
                 val pageUrlSnapshot = currentUrl
