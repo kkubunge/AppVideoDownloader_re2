@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.core.Http
+import com.aiutil.videodownloader.core.SiteAccessManager
 import com.aiutil.videodownloader.data.DetectionStore
 import com.aiutil.videodownloader.model.DetectedVideo
 import com.aiutil.videodownloader.model.MediaKind
@@ -225,18 +226,27 @@ class BrowserTab(
             }
         }
 
+    private var loadSeq = 0
+    private var destroyed = false
+
     fun loadUrl(target: String) {
         clearPendingRestore()
         clearHistoryOnNextFinish = false
         pendingUrl = null
         url = target
-        webView.loadUrl(target)
+        val seq = ++loadSeq
+        SiteAccessManager.runWhenReady {
+            if (!destroyed && seq == loadSeq) {
+                webView.loadUrl(target)
+            }
+        }
         onStateChanged()
     }
 
     /** 시작 화면으로 돌아간다. 보던 페이지를 비우고 찾아 둔 영상도 버린다. */
     fun goHome() {
         clearPendingRestore()
+        loadSeq++
         pendingUrl = null
         restoredBackStack.clear()
         clearHistoryOnNextFinish = true
@@ -252,12 +262,18 @@ class BrowserTab(
     fun loadPendingIfNeeded() {
         val target = pendingUrl ?: return
         pendingUrl = null
-        webView.loadUrl(target)
+        val seq = ++loadSeq
+        SiteAccessManager.runWhenReady {
+            if (!destroyed && seq == loadSeq) {
+                webView.loadUrl(target)
+            }
+        }
     }
 
     fun goBack() {
         if (!clearHistoryOnNextFinish && webView.canGoBack()) {
             // 돌아간 페이지에서 보던 자리로 되돌리기 위한 표시.
+            loadSeq++
             returningBack = true
             restoringUntilMs = System.currentTimeMillis() + 2_500L
             webView.goBack()
@@ -269,7 +285,12 @@ class BrowserTab(
         clearHistoryOnNextFinish = true
         url = previous
         canGoBack = restoredBackStack.isNotEmpty()
-        webView.loadUrl(previous)
+        val seq = ++loadSeq
+        SiteAccessManager.runWhenReady {
+            if (!destroyed && seq == loadSeq) {
+                webView.loadUrl(previous)
+            }
+        }
         onStateChanged()
     }
 
@@ -384,6 +405,8 @@ class BrowserTab(
     }
 
     fun destroy() {
+        destroyed = true
+        loadSeq++
         scope.cancel()
         detachFromParent()
         webView.destroy()

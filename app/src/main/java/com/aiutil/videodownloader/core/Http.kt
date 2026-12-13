@@ -13,12 +13,12 @@ object Http {
      * 단순한 <video> 태그를 만나는 확률을 높인다.
      */
     const val MOBILE_UA =
-        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/120.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/131.0.0.0 Mobile Safari/537.36"
 
     const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/120.0.0.0 Safari/537.36"
+            "Chrome/131.0.0.0 Safari/537.36"
 
     /** 다운로드는 길게 걸리므로 callTimeout은 두지 않고 읽기 타임아웃만 건다. */
     val client: OkHttpClient by lazy {
@@ -28,6 +28,7 @@ object Http {
             maxRequestsPerHost = 12
         }
         OkHttpClient.Builder()
+            .proxySelector(SiteAccessManager.okHttpProxySelector)
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(20, TimeUnit.SECONDS)

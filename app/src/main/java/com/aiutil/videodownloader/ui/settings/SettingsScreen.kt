@@ -50,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aiutil.videodownloader.App
 import com.aiutil.videodownloader.BuildConfig
 import com.aiutil.videodownloader.ai.OnDeviceModelManager
+import com.aiutil.videodownloader.core.SiteAccessManager
 import com.aiutil.videodownloader.ui.components.UpdateCenterCard
 import com.aiutil.videodownloader.update.UpdateUiState
 import kotlinx.coroutines.launch
@@ -62,6 +63,8 @@ fun SettingsScreen(
     val updateState by App.updater.state.collectAsStateWithLifecycle()
     val autoCheckUpdate by App.settings.autoCheckUpdateOnLaunch.collectAsStateWithLifecycle()
     val wifiOnly by App.settings.wifiOnly.collectAsStateWithLifecycle()
+    val antiDpiEnabled by App.settings.antiDpiEnabled.collectAsStateWithLifecycle()
+    val siteAccessStatus by SiteAccessManager.statusText.collectAsStateWithLifecycle()
     val autoPreTranslate by App.settings.autoPreTranslate.collectAsStateWithLifecycle()
     val geminiApiKey by App.settings.geminiApiKey.collectAsStateWithLifecycle()
     val sourceLangCode by App.settings.sourceLangCode.collectAsStateWithLifecycle()
@@ -138,13 +141,47 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "다운로드 네트워크 설정",
+                        text = "네트워크 · 접속 설정",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "접속 차단 우회 (보안 DNS · SNI 분할)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "통신사 DNS/SNI 차단으로 열리지 않는 사이트에 DoH와 TLS 분할로 안전하게 접속합니다.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "상태: $siteAccessStatus",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (antiDpiEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        Switch(
+                            checked = antiDpiEnabled,
+                            onCheckedChange = { enabled ->
+                                App.settings.setAntiDpiEnabled(enabled)
+                                SiteAccessManager.apply(context, enabled)
+                            },
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

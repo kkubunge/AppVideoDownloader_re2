@@ -3,6 +3,7 @@ package com.aiutil.videodownloader
 import android.app.Application
 import com.aiutil.videodownloader.ai.DownloadTranslateManager
 import com.aiutil.videodownloader.ai.OnDeviceModelManager
+import com.aiutil.videodownloader.core.SiteAccessManager
 import com.aiutil.videodownloader.data.BookmarkStore
 import com.aiutil.videodownloader.data.DownloadHistoryStore
 import com.aiutil.videodownloader.data.DownloadStore
@@ -22,6 +23,7 @@ class App : Application() {
         bookmarks = BookmarkStore(this)
         tabs = TabStateStore(this)
         settings = SettingsStore(this)
+        SiteAccessManager.apply(this, settings.antiDpiEnabled.value)
         translator = DownloadTranslateManager(this, store)
         downloads = DownloadManagerCore(this, store, history)
         OnDeviceModelManager.refreshState(this)

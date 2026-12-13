@@ -22,6 +22,9 @@ class SettingsStore(context: Context) {
     private val _wifiOnly = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, false))
     val wifiOnly: StateFlow<Boolean> = _wifiOnly.asStateFlow()
 
+    private val _antiDpiEnabled = MutableStateFlow(prefs.getBoolean(KEY_ANTI_DPI_ENABLED, true))
+    val antiDpiEnabled: StateFlow<Boolean> = _antiDpiEnabled.asStateFlow()
+
     private val _autoCheckUpdateOnLaunch =
         MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_UPDATE, true))
     val autoCheckUpdateOnLaunch: StateFlow<Boolean> = _autoCheckUpdateOnLaunch.asStateFlow()
@@ -52,6 +55,11 @@ class SettingsStore(context: Context) {
         if (enabled && !isUnmeteredConnected()) {
             onMeteredHandler?.invoke()
         }
+    }
+
+    fun setAntiDpiEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ANTI_DPI_ENABLED, enabled).apply()
+        _antiDpiEnabled.value = enabled
     }
 
     fun setAutoCheckUpdateOnLaunch(enabled: Boolean) {
@@ -125,6 +133,7 @@ class SettingsStore(context: Context) {
 
     private companion object {
         const val KEY_WIFI_ONLY = "wifi_only"
+        const val KEY_ANTI_DPI_ENABLED = "anti_dpi_enabled"
         const val KEY_AUTO_CHECK_UPDATE = "auto_check_update_on_launch"
         const val KEY_SKIPPED_UPDATE_VERSION_CODE = "skipped_update_version_code"
         const val KEY_AUTO_PRE_TRANSLATE = "auto_pre_translate"

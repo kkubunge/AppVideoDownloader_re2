@@ -1,11 +1,15 @@
 package com.aiutil.videodownloader.browser
 
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.aiutil.videodownloader.core.DebugLog
 import com.aiutil.videodownloader.core.Http
 import com.aiutil.videodownloader.data.DetectionStore
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +36,11 @@ class SnifferWebViewClient(
     @Volatile
     var currentTitle: String = ""
 
+    /** 메인 프레임 로드 중 발생한 마지막 오류 요약. 진단 시 원인 파악에 사용한다. */
+    @Volatile
+    var lastMainFrameError: String? = null
+        private set
+
     /** 다운로드할 때도 같은 자격증명이 필요하다. 감지 시점의 헤더를 그대로 물려준다. */
     fun downloadHeaders(forUrl: String): Map<String, String> = buildMap<String, String> {
         put("User-Agent", Http.MOBILE_UA)
@@ -49,6 +58,7 @@ class SnifferWebViewClient(
         super.onPageStarted(view, url, favicon)
         currentUrl = url
         currentTitle = view.title.orEmpty()
+        lastMainFrameError = null
         detections.onNewDocument(url)
         onLoadingChanged(true)
         onNavigate(url, view.canGoBack())
@@ -69,6 +79,45 @@ class SnifferWebViewClient(
         onNavigate(url, view.canGoBack())
         view.evaluateJavascript(VideoJsBridge.SCANNER_JS, null)
         onPageSettled(url)
+    }
+
+    override fun onReceivedError(
+        view: WebView,
+        request: WebResourceRequest,
+        error: WebResourceError,
+    ) {
+        super.onReceivedError(view, request, error)
+        if (request.isForMainFrame) {
+            val summary = "코드=${error.errorCode} (${error.description}) · ${request.url}"
+            lastMainFrameError = summary
+            DebugLog.log("브라우저", "페이지 로드 오류: $summary")
+        }
+    }
+
+    override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+    ) {
+        super.onReceivedHttpError(view, request, errorResponse)
+        if (request.isForMainFrame) {
+            val summary = "HTTP ${errorResponse.statusCode} ${errorResponse.reasonPhrase} · ${request.url}"
+            lastMainFrameError = summary
+            DebugLog.log("브라우저", "페이지 HTTP 오류: $summary")
+        }
+    }
+
+    override fun onReceivedSslError(
+        view: WebView,
+        handler: SslErrorHandler,
+        error: SslError,
+    ) {
+        val summary = "SSL 오류(코드=${error.primaryError}) · ${error.url}"
+        if (error.url == currentUrl || currentUrl.isBlank()) {
+            lastMainFrameError = summary
+        }
+        DebugLog.log("브라우저", summary)
+        handler.cancel()
     }
 
     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {

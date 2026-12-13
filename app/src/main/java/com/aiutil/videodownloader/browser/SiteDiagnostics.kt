@@ -2,12 +2,16 @@ package com.aiutil.videodownloader.browser
 
 import com.aiutil.videodownloader.BuildConfig
 import com.aiutil.videodownloader.core.DebugLog
+import com.aiutil.videodownloader.core.DohResolver
+import com.aiutil.videodownloader.core.Http
+import com.aiutil.videodownloader.core.SiteAccessManager
 import com.aiutil.videodownloader.download.HlsDownloader
 import com.aiutil.videodownloader.model.MediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.net.URL
 
 /**
  * 영상이 감지되지 않거나 다운로드 후 재생·음성에 문제가 있을 때, 현재 열린 사이트의
@@ -28,6 +32,17 @@ object SiteDiagnostics {
 
         DebugLog.log("진단", "주소: ${tab.url}")
         DebugLog.log("진단", "제목: ${tab.title.ifBlank { "(제목 없음)" }}")
+        DebugLog.log("진단", "보안접속(DoH·SNI분할): ${SiteAccessManager.statusSummary()}")
+        val pageError = tab.client.lastMainFrameError
+        if (!pageError.isNullOrBlank()) {
+            DebugLog.log("진단", "웹뷰오류: $pageError")
+        }
+        val loadFailed = !pageError.isNullOrBlank() ||
+            tab.title.contains("사용할 수 없음") ||
+            tab.title.contains("not available", ignoreCase = true)
+        if (loadFailed) {
+            probeConnectivity(tab.url)
+        }
 
         // 진단 직전에 플레이어 메모리 추출기와 초기 XHR 프로브를 한 번 깨워 놓친 후보를 끌어올린다.
         withContext(Dispatchers.Main) {
@@ -128,5 +143,30 @@ object SiteDiagnostics {
             iframeCount > 0 -> "진단 완료 · iframe 플레이어 감지 (재생 후 다시 시도해 보세요)"
             else -> "진단 완료 · 동작 기록에서 결과를 복사할 수 있습니다"
         }
+    }
+
+    /** 페이지가 열리지 않았을 때 DoH DNS 해석 및 프록시 경유 HTTP 응답 상태를 직접 점검한다. */
+    private fun probeConnectivity(targetUrl: String) {
+        val host = runCatching { URL(targetUrl).host }.getOrNull().orEmpty()
+        if (host.isBlank()) return
+
+        val dohResult = runCatching {
+            DohResolver.resolve(host).joinToString(", ") { it.hostAddress.orEmpty() }
+        }.fold(
+            onSuccess = { "성공($it)" },
+            onFailure = { "실패(${it.javaClass.simpleName}: ${it.message})" },
+        )
+        DebugLog.log("진단", "연결점검 DoH($host): $dohResult")
+
+        val httpResult = runCatching {
+            val req = Http.requestBuilder(targetUrl, emptyMap()).head().build()
+            Http.probeClient.newCall(req).execute().use { resp ->
+                "HTTP ${resp.code} ${resp.message} (${resp.protocol})"
+            }
+        }.fold(
+            onSuccess = { it },
+            onFailure = { "실패(${it.javaClass.simpleName}: ${it.message})" },
+        )
+        DebugLog.log("진단", "연결점검 HTTPS요청: $httpResult")
     }
 }
