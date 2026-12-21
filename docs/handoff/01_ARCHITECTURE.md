@@ -59,16 +59,25 @@ flowchart TD
 
 | 파일 | 핵심 심볼 | 1줄 역할 |
 | :--- | :--- | :--- |
+| `core/Http.kt` | `Http` | 다운로드용(`Dispatcher 64/12`, `ConnectionPool 16/5m`)·탐색용 OkHttp 2종 |
+| `core/DebugLog.kt` | `DebugLog.dumpChunks()` | 진단 로그 버퍼 및 3000자 단위 분할 복사(`2fb8757`) |
 | `core/SiteAccessManager.kt` | `SiteAccessManager`, `LocalSniProxy`, `DohResolver`, `TlsClientHelloFragmenter` | DoH(1.1.1.1/8.8.8.8) + 루프백 SNI/Host 분할 프록시(WebView/OkHttp 동시 적용) |
-| `browser/VideoJsBridge.kt` | `VideoJsBridge`, `SCANNER_JS` | `@JavascriptInterface` 8종, Blob/XHR/fetch/플레이어 메모리/자막 포착 |
+| `browser/VideoJsBridge.kt` | `VideoJsBridge`, `SCANNER_JS` | `@JavascriptInterface` 9종, Blob/XHR/fetch/플레이어 메모리/자막 포착 |
+| `browser/BrowserTab.kt` | `BrowserTab`, `TabManager` | 최대 20탭, `restoredBackStack`(30개)·스크롤(40개) 영속화, 렌더러 자동 복구 |
 | `browser/SnifferWebViewClient.kt` | `shouldInterceptRequest` | 비-UI 스레드 관찰, 실제 요청 헤더 덮어쓰기(iframe Referer 보존) |
 | `browser/VideoSniffer.kt` | `VideoSniffer` | 3단계(확장자 → HEAD/32B Range 매직바이트 → `#EXTM3U`) 영상 판정 |
+| `download/FileDownloader.kt` | `FileDownloader`, `downloadMultipart` | `>=4MB` & `Accept-Ranges: bytes` 시 4분할 병렬 Range(`256KB` 버퍼), 단일 폴백 |
 | `download/HlsDownloader.kt` | `HlsDownloader`, `M3u8Parser` | 8-prefetch, AES-128, 광고 불연속 제거, 이미지 위장 TS 정제, 분리 오디오 선행 |
 | `download/Mp4Remuxer.kt` | `Mp4Remuxer`, `AdtsAacUtil`, `TrackTimeline` | ADTS 분리 + `csd-0` 재구성 + B-프레임 1차/단조 2차 무손실 리먹싱 |
-| `download/MediaStoreSaver.kt` | `MediaStoreSaver` | `Movies/꺼벙이 다운로더` 저장, `.ko.srt` 점진 저장, 동반 자막 삭제 |
+| `download/MediaStoreSaver.kt` | `MediaStoreSaver` | 캐시(`.part`) 완료 후 `Movies/꺼벙이 다운로더` 이동, `.ko.srt` 점진 저장, 동반 자막 삭제 |
 | `download/PreTranslateTrigger.kt` | `PreTranslateTrigger.enqueue()` | VideoPlayer `PreTranslateService` Intent 발사기 |
 | `data/DownloadHistoryStore.kt` | `findMatches`, `normalizePageKey` | SPA 해시 라우팅(`#!/`) 보존 중복 다운로드 판별 |
-| `ai/DownloadTranslateManager.kt` | `DownloadTranslateManager` | HLS 분리 오디오 동시 처리 + 웹 자막 우선 + 온디바이스 STT·점진 저장 |
+| `ai/DownloadTranslateManager.kt` | `DownloadTranslateManager` | HLS 분리 오디오 동시 처리 + 웹 자막 우선 + 온디바이스 STT·점진 저장·삭제 정리 |
 | `ai/HybridTextTranslator.kt` | `HybridTextTranslator` | Gemini(30줄 배치) → Google 웹(`§§§` 12줄) → ML Kit(`Mutex` 직렬화) |
 | `ai/OnDeviceModelManager.kt` | `OnDeviceModelManager` | Silero VAD + SenseVoice int8(~158MB) 이어받기 및 공유 캐시 탐색 |
+| `ui/AppRoot.kt` | `AppRoot` | 4탭 Scaffold(브라우저·다운로드·보관함·설정), 비-브라우저 탭 뒤로가기→브라우저 복귀 |
 | `update/AppUpdater.kt` | `AppUpdater` | GitHub `latest` `version.json` 기반 원터치 인앱 업데이터 |
+
+## 6. 핵심 설계 원칙 및 의도적 미지원 범위 (README 기준)
+- **임시 캐시 후 공용 저장소 이동**: 다운로드 중에는 `cacheDir/downloads/<id>.part`에 기록하고 완료 시점에만 `Movies/꺼벙이 다운로더`로 이동(중단 파일 갤러리 노출 방지 및 이어받기 단순화).
+- **의도적 미지원 대상**: YouTube(약관/정책), DRM(Widevine/FairPlay), `SAMPLE-AES` HLS, 커스텀 ECDH+HKDF 암호화 보호 사이트(`yaskorea01.tv` / `jkyuilkgjh88788.com`), DASH(`.mpd`, 미구현), 라이브 스트림, `blob:` URL 직접 다운로드(네트워크/메모리 단계에서 실제 스트림 추출).
